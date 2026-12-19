@@ -1,0 +1,58 @@
+name: Dual-build rustc + proved rattle
+
+on:
+  workflow_call:
+    inputs:
+      crate:
+        description: Dialect crate path in the caller repository.
+        required: true
+        type: string
+      harness:
+        description: Optional harness source file used as the entry point.
+        required: false
+        type: string
+        default: ""
+      args:
+        description: Arguments passed to both harness binaries.
+        required: false
+        type: string
+        default: ""
+      axioms:
+        description: Allowlist of axiom names. Empty means none are allowed.
+        required: false
+        type: string
+        default: ""
+      rustc-crate:
+        description: Optional Cargo crate for the rustc side. Empty compiles the same dialect source.
+        required: false
+        type: string
+        default: ""
+      working-directory:
+        description: Directory used to resolve crate paths.
+        required: false
+        type: string
+        default: "."
+
+jobs:
+  dual-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out caller
+        uses: actions/checkout@v4
+
+      - name: Check out dual-build action
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .dual-build-action
+
+      - name: Dual-build
+        uses: ./.dual-build-action
+        with:
+          crate: ${{ inputs.crate }}
+          harness: ${{ inputs.harness }}
+          args: ${{ inputs.args }}
+          axioms: ${{ inputs.axioms }}
+          rustc-crate: ${{ inputs.rustc-crate }}
+          working-directory: ${{ inputs.working-directory }}

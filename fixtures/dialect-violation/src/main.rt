@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+
+union Bits {
+    byte: u8,
+}
+
+fn main() {
+    println!("dialect");
+}

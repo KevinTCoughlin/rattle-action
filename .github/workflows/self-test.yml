@@ -1,0 +1,97 @@
+name: self-test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shellcheck scripts/*.sh
+
+  pass:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dual-build the int-codec example
+        uses: ./
+        with:
+          crate: examples/int-codec
+
+  dialect-violation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dialect violation must fail
+        id: dialect
+        continue-on-error: true
+        uses: ./
+        with:
+          crate: fixtures/dialect-violation
+      - name: Expect failure
+        if: steps.dialect.outcome != 'failure'
+        run: |
+          echo "dialect fixture unexpectedly succeeded" >&2
+          exit 1
+
+  output-mismatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Output mismatch must fail
+        id: mismatch
+        continue-on-error: true
+        uses: ./
+        with:
+          crate: fixtures/output-mismatch
+          rustc-crate: fixtures/output-mismatch/rustc
+      - name: Expect failure
+        if: steps.mismatch.outcome != 'failure'
+        run: |
+          echo "mismatch fixture unexpectedly succeeded" >&2
+          exit 1
+
+  unproved-fallback:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: proved = False must fail
+        id: unproved
+        continue-on-error: true
+        uses: ./
+        with:
+          crate: fixtures/unproved-fallback
+      - name: Expect failure
+        if: steps.unproved.outcome != 'failure'
+        run: |
+          echo "unproved fallback fixture unexpectedly succeeded" >&2
+          exit 1
+
+  unproved-proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Failed proof must not fall back to unproved
+        id: proof
+        continue-on-error: true
+        uses: ./
+        with:
+          crate: fixtures/unproved-proof
+      - name: Expect failure
+        if: steps.proof.outcome != 'failure'
+        run: |
+          echo "unproved proof fixture unexpectedly succeeded" >&2
+          exit 1
+
+  reusable:
+    uses: ./.github/workflows/dual-build.yml
+    with:
+      crate: examples/int-codec

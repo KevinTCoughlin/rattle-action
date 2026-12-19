@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Strip Rattle-only syntax so rustc can compile the same dialect source."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ATTRS = (
+    "dialect",
+    "total",
+    "never_panics",
+    "unconfined",
+    "partial",
+)
+CLAUSES = ("requires", "ensures")
+
+
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def strip_source(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+
+    def peek(offset: int = 0) -> str:
+        j = i + offset
+        return text[j] if 0 <= j < n else ""
+
+    while i < n:
+        ch = text[i]
+
+        if ch == "/" and peek(1) == "/":
+            while i < n and text[i] != "\n":
+                out.append(text[i])
+                i += 1
+            continue
+
+        if ch == "/" and peek(1) == "*":
+            out.append(text[i])
+            out.append(text[i + 1])
+            i += 2
+            while i < n:
+                out.append(text[i])
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    out.append(text[i + 1])
+                    i += 2
+                    break
+                i += 1
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(text[i])
+                if text[i] == "\\":
+                    if i + 1 < n:
+                        out.append(text[i + 1])
+                        i += 2
+                        continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+
+        if text.startswith("#!", i) or text.startswith("#[", i):
+            start = i
+            j = i + 1
+            if j < n and text[j] == "!":
+                j += 1
+            if j < n and text[j] == "[":
+                j += 1
+            while j < n and text[j].isspace():
+                j += 1
+            name_start = j
+            while j < n and _is_ident_char(text[j]):
+                j += 1
+            name = text[name_start:j]
+            if name in ATTRS:
+                depth = 0
+                k = start
+                while k < n:
+                    if text[k] == "[":
+                        depth += 1
+                    elif text[k] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            k += 1
+                            break
+                    k += 1
+                i = k
+                if i < n and text[i] == "\n" and (not out or out[-1] == "\n"):
+                    i += 1
+                continue
+
+        if _starts_keyword(text, i, "prove!"):
+            i = _skip_prove(text, i)
+            continue
+
+        if _starts_keyword(text, i, "ghost"):
+            i = _skip_ghost(text, i)
+            continue
+
+        skipped_clause = False
+        for clause in CLAUSES:
+            if _starts_keyword(text, i, clause):
+                j = i + len(clause)
+                while j < n and text[j].isspace():
+                    j += 1
+                if j < n and text[j] == "{":
+                    i = _skip_braces(text, j)
+                    skipped_clause = True
+                    break
+        if skipped_clause:
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return _tidy("".join(out))
+
+
+def _starts_keyword(text: str, i: int, word: str) -> bool:
+    if not text.startswith(word, i):
+        return False
+    before = text[i - 1] if i else ""
+    after = text[i + len(word)] if i + len(word) < len(text) else ""
+    if before and _is_ident_char(before):
+        return False
+    if after and _is_ident_char(after):
+        return False
+    return True
+
+
+def _skip_braces(text: str, i: int) -> int:
+    depth = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _skip_prove(text: str, i: int) -> int:
+    i += len("prove!")
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    if i < n and text[i] == "{":
+        i = _skip_braces(text, i)
+    while i < n and text[i] in " \t":
+        i += 1
+    if i < n and text[i] == ";":
+        i += 1
+    return i
+
+
+def _skip_ghost(text: str, i: int) -> int:
+    n = len(text)
+    i += len("ghost")
+    depth_brace = 0
+    depth_paren = 0
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch in ",;" and depth_brace == 0 and depth_paren == 0:
+            return i + 1
+        elif ch == "\n" and depth_brace == 0 and depth_paren == 0:
+            # ghost import or field may end at newline after a closing brace
+            rest = text[i + 1 :].lstrip()
+            if rest.startswith(("fn ", "pub ", "struct ", "enum ", "impl ", "trait ", "mod ", "use ", "}")):
+                return i
+        i += 1
+    return n
+
+
+def _tidy(text: str) -> str:
+    lines = [line.rstrip() for line in text.splitlines()]
+    cleaned: list[str] = []
+    blank = 0
+    for line in lines:
+        if line.strip() == "":
+            blank += 1
+            if blank <= 2:
+                cleaned.append("")
+            continue
+        blank = 0
+        cleaned.append(line)
+    return "\n".join(cleaned).strip() + "\n"
+
+
+def strip_tree(src: Path, dst: Path) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for path in sorted(src.rglob("*")):
+        rel = path.relative_to(src)
+        if path.is_dir():
+            (dst / rel).mkdir(parents=True, exist_ok=True)
+            continue
+        if path.suffix in {".rt", ".rs"}:
+            target = dst / rel.with_suffix(".rs")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(strip_source(path.read_text(encoding="utf-8")), encoding="utf-8")
+        else:
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("-o", "--output", type=Path)
+    args = parser.parse_args()
+    stripped = strip_source(args.input.read_text(encoding="utf-8"))
+    if args.output:
+        args.output.write_text(stripped, encoding="utf-8")
+    else:
+        sys.stdout.write(stripped)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

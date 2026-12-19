@@ -1,0 +1,106 @@
+name: Dual-build rustc + proved rattle
+description: >
+  Build and run the same Rust-dialect crate with rustc/cargo and proved rattle,
+  fail on unproved fallbacks, unexpected axioms, dialect gaps, or stdout divergence.
+author: dual-build-rattle
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  crate:
+    description: Path to the dialect crate (src/main.rt or src/main.rs, optional proofs/).
+    required: true
+  harness:
+    description: Optional harness source file that becomes the crate entry point for both compilers.
+    required: false
+    default: ""
+  args:
+    description: Arguments passed to both harness binaries.
+    required: false
+    default: ""
+  axioms:
+    description: Allowlist of axiom names, comma or space separated. Empty means none are allowed.
+    required: false
+    default: ""
+  rustc-crate:
+    description: >
+      Optional Cargo crate for the rustc side. Leave empty to compile the same
+      dialect source after stripping Rattle-only contracts.
+    required: false
+    default: ""
+  working-directory:
+    description: Directory to resolve crate paths from.
+    required: false
+    default: "."
+  cache:
+    description: Cache the rattleup archive between runs.
+    required: false
+    default: "true"
+
+outputs:
+  rustc-status:
+    description: rustc/cargo harness status.
+    value: ${{ steps.dual.outputs.rustc-status }}
+  rattle-status:
+    description: proved rattle harness status.
+    value: ${{ steps.dual.outputs.rattle-status }}
+  axiom-count:
+    description: Number of axioms reported by the proved verdict.
+    value: ${{ steps.dual.outputs.axiom-count }}
+  digest-parity:
+    description: Whether rustc and rattle stdout digests matched.
+    value: ${{ steps.dual.outputs.digest-parity }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Linux x86-64 + AVX2
+      shell: bash
+      run: bash ${{ github.action_path }}/scripts/check-platform.sh
+
+    - name: Restore rattleup archive cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/rattle-dual-build
+        key: rattleup-rattle-3237c1496-71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
+
+    - name: Install prebuilt rattleup toolchain
+      shell: bash
+      env:
+        RATTLE_HOME: ${{ runner.temp }}/rattle
+      run: |
+        set -euo pipefail
+        if ! command -v zstd >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y zstd
+        fi
+        bash ${{ github.action_path }}/scripts/install-rattle.sh
+        echo "RATTLE_HOME=$RATTLE_HOME" >> "$GITHUB_ENV"
+        echo "$RATTLE_HOME/bin" >> "$GITHUB_PATH"
+
+    - name: Ensure rustc and cargo
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustc --version
+        cargo --version
+
+    - name: Dual-build rustc and proved rattle
+      id: dual
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CRATE: ${{ inputs.crate }}
+        HARNESS: ${{ inputs.harness }}
+        ARGS: ${{ inputs.args }}
+        AXIOMS: ${{ inputs.axioms }}
+        RUSTC_CRATE: ${{ inputs.rustc-crate }}
+        WORK_DIR: ${{ runner.temp }}/dual-build
+      run: bash ${{ github.action_path }}/scripts/dual-build.sh

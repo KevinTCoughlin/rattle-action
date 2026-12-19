@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Build and run one dialect crate with rustc and proved rattle, then compare."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from scan_crate import (  # noqa: E402
+    declared_axioms,
+    parse_axiom_file,
+    scan_dialect,
+    scan_unproved,
+)
+from strip_dialect import strip_source, strip_tree  # noqa: E402
+
+THEOREM_AXIOMS = re.compile(r"--@ axioms \[([^\]]*)\]")
+
+
+def die(message: str, code: int = 1) -> None:
+    print(f"dual-build: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    print("+", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, text=True, **kwargs)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def crate_name(path: Path) -> str:
+    name = re.sub(r"[^A-Za-z0-9_]", "_", path.name)
+    if not name or name[0].isdigit():
+        name = f"_{name}"
+    return name
+
+
+def find_entry(crate: Path) -> Path:
+    for candidate in (crate / "src" / "main.rt", crate / "src" / "main.rs"):
+        if candidate.is_file():
+            return candidate
+    die(f"{crate} has no src/main.rt or src/main.rs")
+    raise AssertionError
+
+
+def copy_crate(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", ".git"))
+
+
+def apply_harness(crate: Path, harness: Path | None) -> None:
+    if harness is None:
+        return
+    if not harness.is_file():
+        die(f"harness {harness} is not a file")
+    src = crate / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    suffix = ".rt" if harness.suffix == ".rt" else ".rs"
+    for stale in (src / "main.rt", src / "main.rs"):
+        if stale.exists():
+            stale.unlink()
+    shutil.copy2(harness, src / f"main{suffix}")
+
+
+def write_cargo_view(dialect_crate: Path, cargo_dir: Path, name: str) -> Path:
+    if cargo_dir.exists():
+        shutil.rmtree(cargo_dir)
+    src_dst = cargo_dir / "src"
+    src_src = dialect_crate / "src"
+    if not src_src.is_dir():
+        die(f"{dialect_crate} has no src/ directory")
+    strip_tree(src_src, src_dst)
+    # Prefer .rt when both a stripped .rt and an original .rs would collide.
+    for rt in src_src.rglob("*.rt"):
+        rel = rt.relative_to(src_src).with_suffix(".rs")
+        (src_dst / rel).write_text(strip_source(rt.read_text(encoding="utf-8")), encoding="utf-8")
+    if not (src_dst / "main.rs").is_file():
+        die("rustc view has no src/main.rs after stripping dialect sources")
+    cargo_dir.mkdir(parents=True, exist_ok=True)
+    (cargo_dir / "Cargo.toml").write_text(
+        "\n".join(
+            [
+                "[package]",
+                f'name = "{name}"',
+                'version = "0.0.0"',
+                'edition = "2021"',
+                "publish = false",
+                "",
+                "[[bin]]",
+                f'name = "{name}"',
+                'path = "src/main.rs"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return cargo_dir / "Cargo.toml"
+
+
+def cargo_bin(manifest: Path, name: str) -> Path:
+    target = manifest.parent / "target" / "debug" / name
+    if target.is_file():
+        return target
+    # cargo may use the package name from an existing manifest
+    debug = manifest.parent / "target" / "debug"
+    if debug.is_dir():
+        bins = [p for p in debug.iterdir() if p.is_file() and os.access(p, os.X_OK) and not p.suffix]
+        if len(bins) == 1:
+            return bins[0]
+    die(f"cargo did not produce an executable for {manifest}")
+    raise AssertionError
+
+
+def existing_cargo_manifest(crate: Path) -> Path | None:
+    manifest = crate / "Cargo.toml"
+    return manifest if manifest.is_file() else None
+
+
+def rustc_needs_strip(crate: Path) -> bool:
+    if any(crate.rglob("*.rt")):
+        return True
+    for path in crate.rglob("*.rs"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"\b(requires|ensures|ghost)\b|#!\[\s*dialect|prove!", text):
+            return True
+    return existing_cargo_manifest(crate) is None
+
+
+def run_program(binary: Path, args: list[str], stdout_path: Path, stderr_path: Path) -> int:
+    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+        proc = subprocess.run([str(binary), *args], stdout=out, stderr=err)
+    return proc.returncode
+
+
+def find_rattle_artifacts(binary: Path) -> tuple[Path | None, Path | None]:
+    stem = binary.with_suffix("")
+    # rattle-run copies the verdict to NAME.bin
+    work = binary.parent
+    name = binary.name[: -len(".bin")] if binary.name.endswith(".bin") else binary.stem
+    theorem = work / f"{name}.theorem"
+    axioms = work / f"{name}.verdict.axioms"
+    if not theorem.is_file():
+        theorem = stem.with_suffix(".theorem")
+    return (theorem if theorem.is_file() else None, axioms if axioms.is_file() else None)
+
+
+def theorem_axioms(theorem: Path | None) -> set[str]:
+    if theorem is None:
+        return set()
+    text = theorem.read_bytes().decode("latin1")
+    names: set[str] = set()
+    for block in THEOREM_AXIOMS.findall(text):
+        for part in block.split(","):
+            item = part.strip().strip('"')
+            if item:
+                names.add(item)
+    return names
+
+
+def write_summary(path: Path | None, rows: dict[str, str], notes: list[str]) -> None:
+    lines = [
+        "## Dual-build rustc + proved rattle",
+        "",
+        "| Check | Result |",
+        "| --- | --- |",
+    ]
+    for key, value in rows.items():
+        lines.append(f"| {key} | {value} |")
+    if notes:
+        lines.append("")
+        lines.extend(f"- {note}" for note in notes)
+    lines.append("")
+    text = "\n".join(lines)
+    print(text)
+    if path is not None:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def write_output(key: str, value: str) -> None:
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as handle:
+            handle.write(f"{key}={value}\n")
+
+
+def parse_args_list(raw: str) -> list[str]:
+    return [part for part in raw.split() if part]
+
+
+def parse_axioms(raw: str) -> list[str]:
+    parts: list[str] = []
+    for chunk in re.split(r"[\s,]+", raw.strip()):
+        if chunk:
+            parts.append(chunk)
+    return parts
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--crate", required=True, type=Path)
+    parser.add_argument("--harness", type=Path)
+    parser.add_argument("--args", default="")
+    parser.add_argument("--axioms", default="")
+    parser.add_argument("--rustc-crate", type=Path)
+    parser.add_argument("--work-dir", type=Path, default=Path(".dual-build"))
+    parser.add_argument("--rattle-home", type=Path, default=Path(os.environ.get("RATTLE_HOME", Path.home() / ".rattle")))
+    ns = parser.parse_args()
+
+    crate = ns.crate.resolve()
+    if not crate.is_dir():
+        die(f"crate {crate} is not a directory")
+
+    allowed = parse_axioms(ns.axioms)
+    allowed_set = set(allowed)
+    work = ns.work_dir.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+
+    status = {
+        "rustc": "not run",
+        "rattle": "not run",
+        "axioms": "n/a",
+        "parity": "n/a",
+    }
+    notes: list[str] = []
+    exit_code = 0
+
+    def finish() -> int:
+        write_summary(
+            summary_path,
+            {
+                "rustc status": status["rustc"],
+                "proved rattle status": status["rattle"],
+                "axiom count": status["axioms"],
+                "digest parity": status["parity"],
+            },
+            notes,
+        )
+        write_output("rustc-status", status["rustc"])
+        write_output("rattle-status", status["rattle"])
+        write_output("axiom-count", status["axioms"])
+        write_output("digest-parity", status["parity"])
+        return exit_code
+
+    scan_errors = scan_dialect(crate) + scan_unproved(crate)
+    unexpected_declared = sorted(declared_axioms(crate) - allowed_set)
+    for name in unexpected_declared:
+        scan_errors.append(f"unexpected axiom {name}")
+    if scan_errors:
+        status["rattle"] = "failed"
+        status["rustc"] = "skipped"
+        notes.extend(scan_errors)
+        exit_code = 1
+        return finish()
+
+    rattle_crate = work / "rattle-crate"
+    copy_crate(crate, rattle_crate)
+    apply_harness(rattle_crate, ns.harness.resolve() if ns.harness else None)
+    find_entry(rattle_crate)
+
+    prog_args = parse_args_list(ns.args)
+    name = crate_name(crate)
+
+    # rustc / cargo
+    rustc_stdout = work / "rustc.stdout"
+    rustc_stderr = work / "rustc.stderr"
+    try:
+        if ns.rustc_crate:
+            rustc_root = ns.rustc_crate.resolve()
+            manifest = existing_cargo_manifest(rustc_root)
+            if manifest is None:
+                die(f"rustc crate {rustc_root} has no Cargo.toml")
+            built = run(
+                ["cargo", "build", "--manifest-path", str(manifest), "--offline"],
+                capture_output=True,
+            )
+            if built.returncode != 0:
+                built = run(
+                    ["cargo", "build", "--manifest-path", str(manifest)],
+                    capture_output=True,
+                )
+            (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+            if built.returncode != 0:
+                print(built.stdout)
+                print(built.stderr, file=sys.stderr)
+                raise RuntimeError("cargo build failed for rustc crate")
+            package = name
+            cargo_toml = manifest.read_text(encoding="utf-8")
+            match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
+            if match:
+                package = match.group(1)
+            rustc_bin = cargo_bin(manifest, package)
+        elif rustc_needs_strip(rattle_crate):
+            manifest = write_cargo_view(rattle_crate, work / "rustc-view", name)
+            built = run(
+                ["cargo", "build", "--manifest-path", str(manifest)],
+                capture_output=True,
+            )
+            (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+            if built.returncode != 0:
+                print(built.stdout)
+                print(built.stderr, file=sys.stderr)
+                raise RuntimeError("cargo build failed for stripped dialect source")
+            rustc_bin = cargo_bin(manifest, name)
+        else:
+            manifest = existing_cargo_manifest(rattle_crate)
+            assert manifest is not None
+            built = run(
+                ["cargo", "build", "--manifest-path", str(manifest)],
+                capture_output=True,
+            )
+            (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+            if built.returncode != 0:
+                print(built.stdout)
+                print(built.stderr, file=sys.stderr)
+                raise RuntimeError("cargo build failed")
+            rustc_bin = cargo_bin(manifest, name)
+        rustc_code = run_program(rustc_bin, prog_args, rustc_stdout, rustc_stderr)
+        if rustc_code != 0:
+            status["rustc"] = f"failed (exit {rustc_code})"
+            notes.append(f"rustc harness exited {rustc_code}")
+            exit_code = 1
+        else:
+            status["rustc"] = "passed"
+    except Exception as exc:  # noqa: BLE001
+        status["rustc"] = "failed"
+        notes.append(str(exc))
+        exit_code = 1
+        rustc_code = 1
+
+    # proved rattle only — never fall back to --unproved
+    rattle_run = ns.rattle_home / "bin" / "rattle-run"
+    if not rattle_run.is_file():
+        status["rattle"] = "failed"
+        notes.append(f"no rattle-run at {rattle_run}")
+        exit_code = 1
+        return finish()
+
+    rattle_bin = work / "rattle.bin"
+    cmd = [
+        str(rattle_run),
+        "--proved",
+        "--build-only",
+        "--name",
+        name,
+        "-o",
+        str(rattle_bin),
+    ]
+    for axiom in allowed:
+        cmd.extend(["--axiom", axiom])
+    cmd.append(str(rattle_crate))
+    env = os.environ.copy()
+    env["RATTLE_HOME"] = str(ns.rattle_home)
+    built = run(cmd, capture_output=True, env=env)
+    (work / "rattle-build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+    print(built.stdout)
+    if built.stderr:
+        print(built.stderr, file=sys.stderr)
+    combined = built.stdout + built.stderr
+    if "checks no proof" in combined or "--unproved" in cmd:
+        status["rattle"] = "failed"
+        notes.append("refusing an unproved rattle fallback")
+        exit_code = 1
+        return finish()
+    if built.returncode != 0 or not rattle_bin.is_file():
+        status["rattle"] = "failed"
+        if "aren't supported" in combined or "outside" in combined:
+            notes.append("rattle rejected a construct outside its dialect")
+        else:
+            notes.append("proved rattle build failed (proofs or dialect)")
+        exit_code = 1
+        status["axioms"] = "n/a"
+        return finish()
+
+    # Locate theorem / axioms beside the cache binary printed by rattle-run, or the copied output.
+    cache_bin = None
+    for line in built.stdout.splitlines():
+        if line.endswith(".bin") and Path(line).is_file():
+            cache_bin = Path(line)
+    artifact_bin = cache_bin or rattle_bin
+    theorem, axiom_file = find_rattle_artifacts(artifact_bin)
+    if theorem is None:
+        # rattle-run -o copies only the executable; search the cache dir of the printed path
+        if cache_bin is not None:
+            theorem, axiom_file = find_rattle_artifacts(cache_bin)
+    if theorem is None:
+        status["rattle"] = "failed"
+        notes.append("proved build produced no theorem; refusing an unproved result")
+        exit_code = 1
+        return finish()
+
+    found_axioms = set(parse_axiom_file(axiom_file)) if axiom_file else set()
+    found_axioms |= theorem_axioms(theorem)
+    if "conditional: its proofs may use these axioms" in combined and not found_axioms:
+        # stderr listed axioms even if the file was elsewhere
+        found_axioms.update(re.findall(r"^axiom\s+([A-Za-z0-9_.'-]+)", combined, re.MULTILINE))
+    status["axioms"] = str(len(found_axioms))
+    unexpected = sorted(found_axioms - allowed_set)
+    if unexpected:
+        status["rattle"] = "failed"
+        notes.append("unexpected axioms: " + ", ".join(unexpected))
+        exit_code = 1
+        return finish()
+    if axiom_file and axiom_file.is_file() and not found_axioms:
+        status["rattle"] = "failed"
+        notes.append(f"unexpected .axioms file {axiom_file}")
+        exit_code = 1
+        return finish()
+
+    rattle_stdout = work / "rattle.stdout"
+    rattle_stderr = work / "rattle.stderr"
+    rattle_code = run_program(rattle_bin, prog_args, rattle_stdout, rattle_stderr)
+    if rattle_code != 0:
+        status["rattle"] = f"failed (exit {rattle_code})"
+        notes.append(f"proved rattle harness exited {rattle_code}")
+        exit_code = 1
+    else:
+        status["rattle"] = "passed"
+
+    if status["rustc"] == "passed" and status["rattle"] == "passed":
+        rustc_out = rustc_stdout.read_bytes()
+        rattle_out = rattle_stdout.read_bytes()
+        rustc_digest = sha256_bytes(rustc_out)
+        rattle_digest = sha256_bytes(rattle_out)
+        notes.append(f"rustc stdout sha256 `{rustc_digest}`")
+        notes.append(f"rattle stdout sha256 `{rattle_digest}`")
+        if rustc_out != rattle_out or rustc_digest != rattle_digest or rustc_code != rattle_code:
+            status["parity"] = "diverged"
+            notes.append("rustc and proved rattle stdout/digest differ")
+            exit_code = 1
+        else:
+            status["parity"] = f"matched (`{rustc_digest}`)"
+    else:
+        status["parity"] = "not compared"
+
+    return finish()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

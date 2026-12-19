@@ -1,0 +1,100 @@
+//! Zigzag varint codec harness. Both rustc and proved rattle run this source.
+//! Contracts use AnTT: `≤`, `length`, and `≡`. The rustc view strips them.
+
+#![dialect(Rust)]
+
+#[total]
+fn low7(byte: u8) -> u8
+    ensures { result < 128 }
+{
+    byte & 0x7f
+}
+
+#[total]
+fn zigzag_encode(value: i32) -> u32 {
+    ((value << 1) ^ (value >> 31)) as u32
+}
+
+#[total]
+fn zigzag_decode(value: u32) -> i32 {
+    ((value >> 1) as i32) ^ -((value & 1) as i32)
+}
+
+fn encode_u32(mut value: u32, out: &mut [u8]) -> usize
+    requires { 5 ≤ length out.old }
+{
+    let mut n = 0;
+    loop {
+        let mut byte = low7(value as u8);
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out[n] = byte;
+        n += 1;
+        if value == 0 {
+            return n;
+        }
+    }
+}
+
+fn decode_u32(bytes: &[u8]) -> Option<(u32, usize)> {
+    let mut value = 0u32;
+    let mut shift = 0u32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if shift >= 32 {
+            return None;
+        }
+        let byte = bytes[i];
+        value |= (low7(byte) as u32) << shift;
+        i += 1;
+        if byte < 0x80 {
+            return Some((value, i));
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn checksum(bytes: &[u8], n: usize) -> u32
+    requires { n ≤ length bytes.now }
+{
+    let mut acc = 2166136261u32;
+    let mut i = 0usize;
+    while i < n {
+        acc ^= bytes[i] as u32;
+        acc = acc.wrapping_mul(16777619);
+        i += 1;
+    }
+    acc
+}
+
+fn main() {
+    let samples = [0i32, 1, -1, 42, -300, 123456, -123456, 2147483647, -2147483648];
+    let mut digest = 2166136261u32;
+    let mut i = 0usize;
+    while i < samples.len() {
+        let encoded = zigzag_encode(samples[i]);
+        let mut buf = [0u8; 5];
+        let n = encode_u32(encoded, &mut buf);
+        match decode_u32(&buf[..n]) {
+            Some((decoded_u, used)) => {
+                let decoded = zigzag_decode(decoded_u);
+                if used != n || decoded != samples[i] {
+                    println!("roundtrip-fail {}", samples[i]);
+                    return;
+                }
+                digest ^= checksum(&buf, n);
+                digest = digest.wrapping_mul(16777619);
+                println!("{} {} {}", samples[i], n, decoded);
+            }
+            None => {
+                println!("decode-fail {}", samples[i]);
+                return;
+            }
+        }
+        i += 1;
+    }
+    println!("digest {:08x}", digest);
+}

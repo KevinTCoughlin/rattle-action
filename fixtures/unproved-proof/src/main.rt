@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+
+#[total]
+fn answer() -> u8
+    ensures { result ≡ 0 }
+{
+    1
+}
+
+fn main() {
+    println!("{}", answer());
+}

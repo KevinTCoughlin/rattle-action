@@ -1,0 +1,5 @@
+# This fixture asks the action to skip proofs. Dual-build must refuse.
+rattle_binary(
+    name = "unproved_fallback",
+    proved = False,
+)
