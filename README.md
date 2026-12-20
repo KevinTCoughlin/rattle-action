@@ -23,7 +23,7 @@ jobs:
   dual-build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: KevinTCoughlin/rattle-action@v1
         with:
           crate: path/to/dialect-crate

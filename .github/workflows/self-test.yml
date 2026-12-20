@@ -8,7 +8,7 @@ jobs:
   unit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Shellcheck
@@ -20,7 +20,7 @@ jobs:
   pass:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dual-build the int-codec example
         uses: ./
         with:
@@ -29,7 +29,7 @@ jobs:
   dialect-violation:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dialect violation must fail
         id: dialect
         continue-on-error: true
@@ -45,7 +45,7 @@ jobs:
   output-mismatch:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Output mismatch must fail
         id: mismatch
         continue-on-error: true
@@ -62,7 +62,7 @@ jobs:
   unproved-fallback:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: proved = False must fail
         id: unproved
         continue-on-error: true
@@ -78,7 +78,7 @@ jobs:
   unproved-proof:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Failed proof must not fall back to unproved
         id: proof
         continue-on-error: true
