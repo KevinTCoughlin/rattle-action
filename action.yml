@@ -61,7 +61,7 @@ runs:
 
     - name: Restore rattleup archive cache
       if: inputs.cache == 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/rattle-dual-build
         key: rattleup-rattle-3237c1496-71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
