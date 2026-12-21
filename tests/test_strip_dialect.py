@@ -53,6 +53,12 @@ fn add(a: usize, b: usize) -> usize {
         self.assertIn("value: usize", stripped)
         self.assertIn("sum", stripped)
 
+    def test_ignores_block_comment_braces_in_contracts(self) -> None:
+        for comment in ("/* } */", "/* /* nested */ { */"):
+            with self.subTest(comment=comment):
+                src = "fn f() requires { " + comment + " true } {}"
+                self.assertEqual(strip_source(src).split(), ["fn", "f()", "{}"])
+
     def test_keeps_strings(self) -> None:
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))

@@ -40,16 +40,9 @@ def strip_source(text: str) -> str:
             continue
 
         if ch == "/" and peek(1) == "*":
-            out.append(text[i])
-            out.append(text[i + 1])
-            i += 2
-            while i < n:
-                out.append(text[i])
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    out.append(text[i + 1])
-                    i += 2
-                    break
-                i += 1
+            end = _skip_block_comment(text, i)
+            out.append(text[i:end])
+            i = end
             continue
 
         if ch in ("'", '"'):
@@ -138,6 +131,21 @@ def _starts_keyword(text: str, i: int, word: str) -> bool:
     return True
 
 
+def _skip_block_comment(text: str, i: int) -> int:
+    depth = 1
+    i += 2
+    while i < len(text) and depth:
+        if text.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif text.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
 def _skip_braces(text: str, i: int) -> int:
     depth = 0
     n = len(text)
@@ -154,6 +162,9 @@ def _skip_braces(text: str, i: int) -> int:
                     i += 1
                     break
                 i += 1
+            continue
+        if text.startswith("/*", i):
+            i = _skip_block_comment(text, i)
             continue
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
             while i < n and text[i] != "\n":
