@@ -1,7 +1,5 @@
 name: Dual-build rustc + proved rattle
-description: >
-  Build and run the same Rust-dialect crate with rustc/cargo and proved rattle,
-  fail on unproved fallbacks, unexpected axioms, dialect gaps, or stdout divergence.
+description: Build and run a Rust-dialect crate with rustc and proved rattle; fail on unproved fallbacks, axioms, or divergence.
 author: dual-build-rattle
 branding:
   icon: check-circle
