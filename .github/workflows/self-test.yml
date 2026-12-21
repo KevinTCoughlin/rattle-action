@@ -4,11 +4,16 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Shellcheck
@@ -20,7 +25,9 @@ jobs:
   pass:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Dual-build the int-codec example
         uses: ./
         with:
@@ -29,7 +36,9 @@ jobs:
   dialect-violation:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Dialect violation must fail
         id: dialect
         continue-on-error: true
@@ -45,7 +54,9 @@ jobs:
   output-mismatch:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Output mismatch must fail
         id: mismatch
         continue-on-error: true
@@ -62,7 +73,9 @@ jobs:
   unproved-fallback:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: proved = False must fail
         id: unproved
         continue-on-error: true
@@ -78,7 +91,9 @@ jobs:
   unproved-proof:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Failed proof must not fall back to unproved
         id: proof
         continue-on-error: true

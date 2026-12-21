@@ -57,11 +57,13 @@ runs:
   steps:
     - name: Check Linux x86-64 + AVX2
       shell: bash
-      run: bash ${{ github.action_path }}/scripts/check-platform.sh
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/scripts/check-platform.sh"
 
     - name: Restore rattleup archive cache
       if: inputs.cache == 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/rattle-dual-build
         key: rattleup-rattle-3237c1496-71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
@@ -69,6 +71,7 @@ runs:
     - name: Install prebuilt rattleup toolchain
       shell: bash
       env:
+        ACTION_PATH: ${{ github.action_path }}
         RATTLE_HOME: ${{ runner.temp }}/rattle
       run: |
         set -euo pipefail
@@ -76,7 +79,7 @@ runs:
           sudo apt-get update
           sudo apt-get install -y zstd
         fi
-        bash ${{ github.action_path }}/scripts/install-rattle.sh
+        bash "$ACTION_PATH/scripts/install-rattle.sh"
         echo "RATTLE_HOME=$RATTLE_HOME" >> "$GITHUB_ENV"
         echo "$RATTLE_HOME/bin" >> "$GITHUB_PATH"
 
@@ -97,10 +100,11 @@ runs:
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
+        ACTION_PATH: ${{ github.action_path }}
         CRATE: ${{ inputs.crate }}
         HARNESS: ${{ inputs.harness }}
         ARGS: ${{ inputs.args }}
         AXIOMS: ${{ inputs.axioms }}
         RUSTC_CRATE: ${{ inputs.rustc-crate }}
         WORK_DIR: ${{ runner.temp }}/dual-build
-      run: bash ${{ github.action_path }}/scripts/dual-build.sh
+      run: bash "$ACTION_PATH/scripts/dual-build.sh"

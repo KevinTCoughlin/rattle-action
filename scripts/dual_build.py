@@ -201,10 +201,15 @@ def parse_args_list(raw: str) -> list[str]:
     return [part for part in raw.split() if part]
 
 
+AXIOM_NAME = re.compile(r"^[A-Za-z0-9_.'-]+$")
+
+
 def parse_axioms(raw: str) -> list[str]:
     parts: list[str] = []
     for chunk in re.split(r"[\s,]+", raw.strip()):
         if chunk:
+            if chunk.startswith("-") or not AXIOM_NAME.fullmatch(chunk):
+                die(f"invalid axiom name {chunk!r}")
             parts.append(chunk)
     return parts
 
