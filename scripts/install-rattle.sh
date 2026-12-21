@@ -36,11 +36,20 @@ need zstd
 
 mkdir -p "$CACHE_DIR" "$RATTLE_HOME"
 archive="$CACHE_DIR/$ARCHIVE_NAME"
+partial=""
+tmp=""
+cleanup() {
+  rm -f "${partial:-}"
+  rm -rf "${tmp:-}"
+}
+trap cleanup EXIT
 
 if [ ! -f "$archive" ] || [ "$(sha256sum "$archive" | awk '{print $1}')" != "$ARCHIVE_SHA256" ]; then
   echo "downloading $DOWNLOAD_URL"
-  curl -fL --retry 4 --retry-delay 4 -o "$archive.partial" "$DOWNLOAD_URL"
-  mv "$archive.partial" "$archive"
+  partial="$archive.partial"
+  curl --proto '=https' --tlsv1.2 -fL --retry 4 --retry-delay 4 -o "$partial" "$DOWNLOAD_URL"
+  mv "$partial" "$archive"
+  partial=""
 fi
 
 got=$(sha256sum "$archive" | awk '{print $1}')
@@ -50,7 +59,6 @@ if [ "$got" != "$ARCHIVE_SHA256" ]; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 zstd -dc "$archive" | tar -x -C "$tmp"
 root=$(find "$tmp" -maxdepth 3 -type f -path '*/bin/rattle' | head -1)
 if [ -z "$root" ]; then
