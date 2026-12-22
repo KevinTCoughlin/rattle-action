@@ -45,6 +45,12 @@ def strip_source(text: str) -> str:
             i = end
             continue
 
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            out.append(text[i:raw_end])
+            i = raw_end
+            continue
+
         if ch in ("'", '"'):
             end = _skip_quoted(text, i)
             if end is not None:
@@ -139,6 +145,29 @@ def _skip_block_comment(text: str, i: int) -> int:
     return i
 
 
+def _skip_raw_string(text: str, i: int) -> int | None:
+    n = len(text)
+    if i > 0 and _is_ident_char(text[i - 1]):
+        return None
+    if text[i] == "r":
+        j = i + 1
+    elif text[i] in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        j = i + 2
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or text[j] != '"':
+        return None
+    closing = '"' + "#" * hashes
+    close_idx = text.find(closing, j + 1)
+    if close_idx == -1:
+        return n
+    return close_idx + len(closing)
+
+
 def _skip_quoted(text: str, i: int) -> int | None:
     n = len(text)
     ch = text[i]
@@ -174,6 +203,10 @@ def _skip_braces(text: str, i: int) -> int:
     n = len(text)
     while i < n:
         ch = text[i]
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            i = raw_end
+            continue
         if ch in ("'", '"'):
             end = _skip_quoted(text, i)
             if end is not None:
@@ -219,6 +252,10 @@ def _skip_ghost(text: str, i: int) -> int:
     depth_paren = 0
     while i < n:
         ch = text[i]
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            i = raw_end
+            continue
         if ch in ("'", '"'):
             end = _skip_quoted(text, i)
             if end is not None:
