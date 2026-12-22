@@ -67,6 +67,35 @@ fn add(a: usize, b: usize) -> usize {
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))
 
+    def test_keeps_raw_strings_and_strips_surrounding_contracts(self) -> None:
+        src = r'''
+fn raw_backslash() -> &'static str {
+    r"\"
+}
+
+fn after_raw(x: u8) -> u8
+    requires { x < 10 }
+{
+    x
+}
+
+fn raw_hashes() -> &'static str {
+    r#"quote " requires { keep me } " end"#
+}
+
+fn raw_in_contract(s: &str) -> bool
+    requires { s != r#"}"# && s != r"\" && s.as_bytes() != br#"}"# && c_str_ok(cr#"}"#) }
+{
+    !s.is_empty()
+}
+'''
+        stripped = strip_source(src)
+        self.assertIn(r'r"\"', stripped)
+        self.assertIn(r'r#"quote " requires { keep me } " end"#', stripped)
+        self.assertNotIn("requires { x < 10 }", stripped)
+        self.assertNotIn('s != r#"}"#', stripped)
+        self.assertIn("!s.is_empty()", stripped)
+
     def test_strips_contracts_around_lifetimes_and_char_literals(self) -> None:
         src = """
 fn borrow<'a>(x: &'a u8) -> &'a u8
