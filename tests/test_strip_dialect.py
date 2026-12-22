@@ -119,6 +119,25 @@ struct Ref<'a> {
         self.assertIn("c != '}' && c != '\\'' && !s.is_empty()", stripped)
         self.assertIn("inner: &'a u8,", stripped)
 
+    def test_strips_ghost_with_comments(self) -> None:
+        src = """
+struct Guarded {
+    ghost inv_block: { /* { not a real brace */ x < 10 },
+    ghost inv_comma: /* a, b */ { y < 20 },
+    ghost inv_line: { // comment with { and ,
+        z < 30
+    },
+    value: usize,
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("ghost", stripped)
+        self.assertNotIn("inv_block", stripped)
+        self.assertNotIn("inv_comma", stripped)
+        self.assertNotIn("inv_line", stripped)
+        self.assertIn("value: usize,", stripped)
+        self.assertIn("struct Guarded {", stripped)
+
 
 if __name__ == "__main__":
     unittest.main()
