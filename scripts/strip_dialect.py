@@ -266,6 +266,10 @@ def _skip_ghost(text: str, i: int) -> int:
         if text.startswith("/*", i):
             i = _skip_block_comment(text, i)
             continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
         if ch == "{":
             depth_brace += 1
         elif ch == "}":
