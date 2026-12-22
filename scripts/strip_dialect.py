@@ -46,20 +46,13 @@ def strip_source(text: str) -> str:
             continue
 
         if ch in ("'", '"'):
-            quote = ch
+            end = _skip_quoted(text, i)
+            if end is not None:
+                out.append(text[i:end])
+                i = end
+                continue
             out.append(ch)
             i += 1
-            while i < n:
-                out.append(text[i])
-                if text[i] == "\\":
-                    if i + 1 < n:
-                        out.append(text[i + 1])
-                        i += 2
-                        continue
-                if text[i] == quote:
-                    i += 1
-                    break
-                i += 1
             continue
 
         if text.startswith("#!", i) or text.startswith("#[", i):
@@ -146,22 +139,47 @@ def _skip_block_comment(text: str, i: int) -> int:
     return i
 
 
+def _skip_quoted(text: str, i: int) -> int | None:
+    n = len(text)
+    ch = text[i]
+    if ch == '"':
+        i += 1
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"':
+                return i + 1
+            i += 1
+        return n
+    if ch == "'":
+        # Match Rust char literals ('a', '\n', '\'', '\x7f', '\u{1234}') without
+        # treating lifetimes/labels ('a, 'static, '_) as unclosed quotes.
+        if i + 2 < n and text[i + 1] not in ("\\", "'", "\n") and text[i + 2] == "'":
+            return i + 3
+        if i + 1 < n and text[i + 1] == "\\":
+            j = i + 1
+            while j < n and text[j] not in ("\n", " ", "\t"):
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "'":
+                    return j + 1
+                j += 1
+    return None
+
+
 def _skip_braces(text: str, i: int) -> int:
     depth = 0
     n = len(text)
     while i < n:
         ch = text[i]
         if ch in ("'", '"'):
-            quote = ch
+            end = _skip_quoted(text, i)
+            if end is not None:
+                i = end
+                continue
             i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == quote:
-                    i += 1
-                    break
-                i += 1
             continue
         if text.startswith("/*", i):
             i = _skip_block_comment(text, i)
@@ -202,16 +220,11 @@ def _skip_ghost(text: str, i: int) -> int:
     while i < n:
         ch = text[i]
         if ch in ("'", '"'):
-            quote = ch
+            end = _skip_quoted(text, i)
+            if end is not None:
+                i = end
+                continue
             i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == quote:
-                    i += 1
-                    break
-                i += 1
             continue
         if ch == "{":
             depth_brace += 1
