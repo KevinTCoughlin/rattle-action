@@ -4,9 +4,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from strip_dialect import _skip_block_comment, _skip_quoted, _skip_raw_string  # noqa: E402
+
+IGNORED_DIRS = {"target", ".git"}
 
 DIALECT_PATTERNS = (
     (re.compile(r"\bunion\b"), "union types are outside Rattle's dialect"),
@@ -23,18 +32,57 @@ BUILD_AXIOMS = re.compile(r"axioms\s*=\s*(?:\[(.*?)\]|\((.*?)\))", re.DOTALL)
 STRING = re.compile(r'"([^"]+)"|\'([^\']+)\'')
 
 
-def iter_sources(crate: Path) -> list[Path]:
+def _iter_crate_files(crate: Path) -> list[Path]:
     files: list[Path] = []
-    for path in crate.rglob("*"):
-        if path.is_file() and path.suffix in {".rt", ".rs"}:
-            files.append(path)
+    for root, dirs, names in os.walk(crate):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+        root_path = Path(root)
+        for name in sorted(names):
+            path = root_path / name
+            if path.is_file():
+                files.append(path)
     return files
+
+
+def _strip_comments_and_strings(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i = _skip_block_comment(text, i)
+            out.append(" ")
+            continue
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            i = raw_end
+            out.append(" ")
+            continue
+        if ch in ("'", '"'):
+            end = _skip_quoted(text, i)
+            if end is not None:
+                i = end
+                out.append(" ")
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def iter_sources(crate: Path) -> list[Path]:
+    return [path for path in _iter_crate_files(crate) if path.suffix in {".rt", ".rs"}]
 
 
 def scan_dialect(crate: Path) -> list[str]:
     errors: list[str] = []
     for path in iter_sources(crate):
-        text = path.read_text(encoding="utf-8")
+        text = _strip_comments_and_strings(path.read_text(encoding="utf-8"))
         for pattern, message in DIALECT_PATTERNS:
             if pattern.search(text):
                 errors.append(f"{path}: {message}")
@@ -43,9 +91,7 @@ def scan_dialect(crate: Path) -> list[str]:
 
 def scan_unproved(crate: Path) -> list[str]:
     errors: list[str] = []
-    for path in crate.rglob("*"):
-        if not path.is_file():
-            continue
+    for path in _iter_crate_files(crate):
         if path.name in {"BUILD", "BUILD.bazel", "MODULE.bazel"} or path.suffix == ".bzl":
             text = path.read_text(encoding="utf-8", errors="replace")
             if PROVED_FALSE.search(text):
@@ -57,9 +103,7 @@ def scan_unproved(crate: Path) -> list[str]:
 
 def declared_axioms(crate: Path) -> set[str]:
     names: set[str] = set()
-    for path in crate.rglob("*"):
-        if not path.is_file():
-            continue
+    for path in _iter_crate_files(crate):
         if path.suffix == ".axioms" or path.name.endswith(".axioms"):
             text = path.read_text(encoding="utf-8", errors="replace")
             names.update(AXIOM_LINE.findall(text))
