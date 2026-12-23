@@ -59,6 +59,10 @@ fn add(a: usize, b: usize) -> usize {
                 src = "fn f() requires { " + comment + " true } {}"
                 self.assertEqual(strip_source(src).split(), ["fn", "f()", "{}"])
 
+    def test_ignores_block_comment_braces_in_ghost_fields(self) -> None:
+        src = "struct S { ghost proof: { /* { */ true }, value: usize, }"
+        self.assertEqual(strip_source(src).split(), ["struct", "S", "{", "value:", "usize,", "}"])
+
     def test_keeps_strings(self) -> None:
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))
