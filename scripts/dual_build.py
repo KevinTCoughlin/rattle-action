@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -101,6 +103,8 @@ def write_cargo_view(dialect_crate: Path, cargo_dir: Path, name: str) -> Path:
                 'edition = "2021"',
                 "publish = false",
                 "",
+                "[workspace]",
+                "",
                 "[[bin]]",
                 f'name = "{name}"',
                 'path = "src/main.rs"',
@@ -112,18 +116,57 @@ def write_cargo_view(dialect_crate: Path, cargo_dir: Path, name: str) -> Path:
     return cargo_dir / "Cargo.toml"
 
 
-def cargo_bin(manifest: Path, name: str) -> Path:
-    target = manifest.parent / "target" / "debug" / name
+def cargo_bin_from_json(stdout: str, manifest: Path, name: str) -> Path | None:
+    resolved_manifest = manifest.resolve()
+    matches: list[tuple[str, Path]] = []
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        executable = msg.get("executable")
+        if not executable:
+            continue
+        target = msg.get("target") or {}
+        if "bin" not in target.get("kind", []):
+            continue
+        manifest_path = msg.get("manifest_path")
+        if manifest_path and Path(manifest_path).resolve() != resolved_manifest:
+            continue
+        exe_path = Path(executable)
+        if exe_path.is_file():
+            matches.append((str(target.get("name", "")), exe_path))
+    for target_name, exe_path in matches:
+        if target_name == name:
+            return exe_path
+    if len(matches) == 1:
+        return matches[0][1]
+    return None
+
+
+def cargo_bin(manifest: Path, name: str, cargo_stdout: str = "") -> Path:
+    from_json = cargo_bin_from_json(cargo_stdout, manifest, name)
+    if from_json is not None:
+        return from_json
+    target_root = (
+        Path(os.environ["CARGO_TARGET_DIR"])
+        if os.environ.get("CARGO_TARGET_DIR")
+        else manifest.parent / "target"
+    )
+    target = target_root / "debug" / name
     if target.is_file():
         return target
     # cargo may use the package name from an existing manifest
-    debug = manifest.parent / "target" / "debug"
+    debug = target_root / "debug"
     if debug.is_dir():
         bins = [p for p in debug.iterdir() if p.is_file() and os.access(p, os.X_OK) and not p.suffix]
         if len(bins) == 1:
             return bins[0]
-    die(f"cargo did not produce an executable for {manifest}")
-    raise AssertionError
+    raise RuntimeError(f"cargo did not produce an executable for {manifest}")
 
 
 def existing_cargo_manifest(crate: Path) -> Path | None:
@@ -239,7 +282,13 @@ def write_output(key: str, value: str) -> None:
 
 
 def parse_args_list(raw: str) -> list[str]:
-    return [part for part in raw.split() if part]
+    if not raw.strip():
+        return []
+    try:
+        return shlex.split(raw)
+    except ValueError as exc:
+        die(f"invalid args {raw!r}: {exc}")
+        raise AssertionError
 
 
 AXIOM_NAME = re.compile(r"^[A-Za-z0-9_.'-]+$")
@@ -332,12 +381,25 @@ def main() -> int:
             if manifest is None:
                 die(f"rustc crate {rustc_root} has no Cargo.toml")
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest), "--offline"],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                    "--offline",
+                ],
                 capture_output=True,
             )
             if built.returncode != 0:
                 built = run(
-                    ["cargo", "build", "--manifest-path", str(manifest)],
+                    [
+                        "cargo",
+                        "build",
+                        "--manifest-path",
+                        str(manifest),
+                        "--message-format=json-render-diagnostics",
+                    ],
                     capture_output=True,
                 )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -350,11 +412,17 @@ def main() -> int:
             match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
             if match:
                 package = match.group(1)
-            rustc_bin = cargo_bin(manifest, package)
+            rustc_bin = cargo_bin(manifest, package, built.stdout)
         elif rustc_needs_strip(rattle_crate):
             manifest = write_cargo_view(rattle_crate, work / "rustc-view", name)
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest)],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                ],
                 capture_output=True,
             )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -362,12 +430,18 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed for stripped dialect source")
-            rustc_bin = cargo_bin(manifest, name)
+            rustc_bin = cargo_bin(manifest, name, built.stdout)
         else:
             manifest = existing_cargo_manifest(rattle_crate)
             assert manifest is not None
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest)],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                ],
                 capture_output=True,
             )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -375,7 +449,7 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed")
-            rustc_bin = cargo_bin(manifest, name)
+            rustc_bin = cargo_bin(manifest, name, built.stdout)
         rustc_code = run_program(rustc_bin, prog_args, rustc_stdout, rustc_stderr)
         if rustc_code != 0:
             status["rustc"] = f"failed (exit {rustc_code})"

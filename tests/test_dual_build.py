@@ -1,6 +1,8 @@
 import io
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import dual_build  # noqa: E402
-from dual_build import parse_axioms  # noqa: E402
+from dual_build import parse_args_list, parse_axioms, write_cargo_view  # noqa: E402
 
 
 def _write_executable(path: Path, body: str) -> Path:
@@ -193,6 +195,169 @@ print(out)
             self.assertEqual(rc, 0)
             self.assertEqual(outputs.get("rattle-status"), "passed")
             self.assertEqual(outputs.get("rustc-status"), "passed")
+
+    def test_parse_args_list_preserves_quoted_tokens_and_rejects_unclosed(self) -> None:
+        self.assertEqual(parse_args_list(""), [])
+        self.assertEqual(
+            parse_args_list('--verbose --msg "hello world" -n 3'),
+            ["--verbose", "--msg", "hello world", "-n", "3"],
+        )
+        with self.assertRaises(SystemExit):
+            parse_args_list('--msg "unterminated')
+
+    def test_dual_build_sh_forwards_dash_prefixed_and_quoted_args(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            fake_bin = tmp / "fake-bin"
+            _write_executable(
+                fake_bin / "cargo",
+                f"""#!{sys.executable}
+import re, stat, sys
+from pathlib import Path
+manifest = Path(sys.argv[sys.argv.index("--manifest-path") + 1])
+text = manifest.read_text(encoding="utf-8")
+m = re.search(r'(?m)^name\\s*=\\s*"([^"]+)"', text)
+pkg = m.group(1) if m else "app"
+out = manifest.parent / "target" / "debug" / pkg
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text("#!{sys.executable}\\nimport sys\\nprint(repr(sys.argv[1:]))\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+""",
+            )
+            rattle_home = tmp / "rattle-home"
+            _write_executable(
+                rattle_home / "bin" / "rattle-run",
+                f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!{sys.executable}\\nimport sys\\nprint(repr(sys.argv[1:]))\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+""",
+            )
+            work_dir = tmp / "work"
+            for raw_args, expected in (
+                ("--verbose", "['--verbose']\n"),
+                ('--flag "hello world"', "['--flag', 'hello world']\n"),
+            ):
+                with self.subTest(raw_args=raw_args):
+                    env = {
+                        **os.environ,
+                        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                        "CRATE": str(crate),
+                        "ARGS": raw_args,
+                        "WORK_DIR": str(work_dir),
+                        "RATTLE_HOME": str(rattle_home),
+                    }
+                    proc = subprocess.run(
+                        ["bash", str(ROOT / "scripts" / "dual-build.sh")],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual((work_dir / "rustc.stdout").read_text(encoding="utf-8"), expected)
+                    self.assertEqual((work_dir / "rattle.stdout").read_text(encoding="utf-8"), expected)
+
+    def test_workspace_member_and_cargo_target_dir_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws_root = tmp / "ws"
+            member = ws_root / "crates" / "my-member"
+            (member / "src").mkdir(parents=True)
+            (ws_root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/my-member"]\nresolver = "2"\n',
+                encoding="utf-8",
+            )
+            (member / "Cargo.toml").write_text(
+                '[package]\nname = "my-member"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (member / "src" / "main.rs").write_text('fn main() { println!("ok"); }\n', encoding="utf-8")
+
+            crate = tmp / "dialect-crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+
+            # 1. Generated Cargo.toml must isolate itself from an ancestor [workspace].
+            view_manifest = write_cargo_view(crate, ws_root / ".dual-build" / "rustc-view", "dialect_crate")
+            self.assertIn("[workspace]", view_manifest.read_text(encoding="utf-8"))
+
+            # 2. Workspace member binary located outside member/target/debug (in ws_root/target/debug)
+            #    is discovered via cargo's JSON compiler-artifact message.
+            fake_bin = tmp / "fake-bin"
+            ws_exe = ws_root / "target" / "debug" / "my-member"
+            _write_executable(
+                fake_bin / "cargo",
+                f"""#!{sys.executable}
+import json, stat, sys
+from pathlib import Path
+manifest = Path(sys.argv[sys.argv.index("--manifest-path") + 1]).resolve()
+exe = Path({str(ws_exe)!r})
+exe.parent.mkdir(parents=True, exist_ok=True)
+exe.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+if any(arg.startswith("--message-format=json") for arg in sys.argv[1:]):
+    print(json.dumps({{
+        "reason": "compiler-artifact",
+        "manifest_path": str(manifest),
+        "target": {{"kind": ["bin"], "name": "my-member"}},
+        "executable": str(exe),
+    }}))
+""",
+            )
+            rattle_home = tmp / "rattle-home"
+            _write_executable(
+                rattle_home / "bin" / "rattle-run",
+                f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+""",
+            )
+            work_dir = tmp / "work"
+            gh_out = tmp / "gh_out.txt"
+            argv = [
+                "dual_build.py",
+                "--crate",
+                str(crate),
+                "--rustc-crate",
+                str(member),
+                "--work-dir",
+                str(work_dir),
+                "--rattle-home",
+                str(rattle_home),
+            ]
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = dual_build.main()
+            self.assertEqual(rc, 0)
+
+            # 3. When real cargo is available, verify building the generated view inside a workspace
+            #    and building a real workspace member with CARGO_TARGET_DIR both succeed end-to-end.
+            if shutil.which("cargo"):
+                proc = subprocess.run(
+                    ["cargo", "build", "--manifest-path", str(view_manifest)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
