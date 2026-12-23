@@ -18,18 +18,18 @@ if [ -z "$crate" ]; then
   exit 2
 fi
 
-cmd=(python3 "$ROOT/scripts/dual_build.py" --crate "$crate" --work-dir "$work_dir" --rattle-home "$RATTLE_HOME")
+cmd=(python3 "$ROOT/scripts/dual_build.py" "--crate=$crate" "--work-dir=$work_dir" "--rattle-home=$RATTLE_HOME")
 if [ -n "$harness" ]; then
-  cmd+=(--harness "$harness")
+  cmd+=("--harness=$harness")
 fi
 if [ -n "$args" ]; then
-  cmd+=(--args "$args")
+  cmd+=("--args=$args")
 fi
 if [ -n "$axioms" ]; then
-  cmd+=(--axioms "$axioms")
+  cmd+=("--axioms=$axioms")
 fi
 if [ -n "$rustc_crate" ]; then
-  cmd+=(--rustc-crate "$rustc_crate")
+  cmd+=("--rustc-crate=$rustc_crate")
 fi
 
 exec "${cmd[@]}"

@@ -45,6 +45,12 @@ def strip_source(text: str) -> str:
             i = end
             continue
 
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            out.append(text[i:raw_end])
+            i = raw_end
+            continue
+
         if ch in ("'", '"'):
             end = _skip_quoted(text, i)
             if end is not None:
@@ -139,6 +145,29 @@ def _skip_block_comment(text: str, i: int) -> int:
     return i
 
 
+def _skip_raw_string(text: str, i: int) -> int | None:
+    n = len(text)
+    if i > 0 and _is_ident_char(text[i - 1]):
+        return None
+    if text[i] == "r":
+        j = i + 1
+    elif text[i] in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        j = i + 2
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or text[j] != '"':
+        return None
+    closing = '"' + "#" * hashes
+    close_idx = text.find(closing, j + 1)
+    if close_idx == -1:
+        return n
+    return close_idx + len(closing)
+
+
 def _skip_quoted(text: str, i: int) -> int | None:
     n = len(text)
     ch = text[i]
@@ -169,11 +198,71 @@ def _skip_quoted(text: str, i: int) -> int | None:
     return None
 
 
-def _skip_braces(text: str, i: int) -> int:
+def _skip_balanced(text: str, i: int, open_ch: str = "{", close_ch: str = "}") -> int:
     depth = 0
     n = len(text)
     while i < n:
         ch = text[i]
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            i = raw_end
+            continue
+        if ch in ("'", '"'):
+            end = _skip_quoted(text, i)
+            if end is not None:
+                i = end
+                continue
+            i += 1
+            continue
+        if text.startswith("/*", i):
+            i = _skip_block_comment(text, i)
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _skip_braces(text: str, i: int) -> int:
+    return _skip_balanced(text, i, "{", "}")
+
+
+def _skip_prove(text: str, i: int) -> int:
+    i += len("prove!")
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    delims = {"{": "}", "(": ")", "[": "]"}
+    if i < n and text[i] in delims:
+        i = _skip_balanced(text, i, text[i], delims[text[i]])
+    while i < n and text[i] in " \t":
+        i += 1
+    if i < n and text[i] == ";":
+        i += 1
+    return i
+
+
+def _skip_ghost(text: str, i: int) -> int:
+    n = len(text)
+    i += len("ghost")
+    depth_brace = 0
+    depth_paren = 0
+    depth_bracket = 0
+    depth_angle = 0
+    while i < n:
+        ch = text[i]
+        raw_end = _skip_raw_string(text, i)
+        if raw_end is not None:
+            i = raw_end
+            continue
         if ch in ("'", '"'):
             end = _skip_quoted(text, i)
             if end is not None:
@@ -189,57 +278,38 @@ def _skip_braces(text: str, i: int) -> int:
                 i += 1
             continue
         if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return n
-
-
-def _skip_prove(text: str, i: int) -> int:
-    i += len("prove!")
-    n = len(text)
-    while i < n and text[i].isspace():
-        i += 1
-    if i < n and text[i] == "{":
-        i = _skip_braces(text, i)
-    while i < n and text[i] in " \t":
-        i += 1
-    if i < n and text[i] == ";":
-        i += 1
-    return i
-
-
-def _skip_ghost(text: str, i: int) -> int:
-    n = len(text)
-    i += len("ghost")
-    depth_brace = 0
-    depth_paren = 0
-    while i < n:
-        ch = text[i]
-        if ch in ("'", '"'):
-            end = _skip_quoted(text, i)
-            if end is not None:
-                i = end
-                continue
-            i += 1
-            continue
-        if text.startswith("/*", i):
-            i = _skip_block_comment(text, i)
-            continue
-        if ch == "{":
             depth_brace += 1
         elif ch == "}":
+            if depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+                return i
             depth_brace = max(0, depth_brace - 1)
         elif ch == "(":
             depth_paren += 1
         elif ch == ")":
             depth_paren = max(0, depth_paren - 1)
-        elif ch in ",;" and depth_brace == 0 and depth_paren == 0:
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket = max(0, depth_bracket - 1)
+        elif ch == "<" and depth_brace == 0:
+            depth_angle += 1
+        elif ch == ">" and depth_brace == 0:
+            depth_angle = max(0, depth_angle - 1)
+        elif (
+            ch in ",;"
+            and depth_brace == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_angle == 0
+        ):
             return i + 1
-        elif ch == "\n" and depth_brace == 0 and depth_paren == 0:
+        elif (
+            ch == "\n"
+            and depth_brace == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_angle == 0
+        ):
             # ghost import or field may end at newline after a closing brace
             rest = text[i + 1 :].lstrip()
             if rest.startswith(("fn ", "pub ", "struct ", "enum ", "impl ", "trait ", "mod ", "use ", "}")):

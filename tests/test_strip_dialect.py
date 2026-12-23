@@ -67,6 +67,35 @@ fn add(a: usize, b: usize) -> usize {
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))
 
+    def test_keeps_raw_strings_and_strips_surrounding_contracts(self) -> None:
+        src = r'''
+fn raw_backslash() -> &'static str {
+    r"\"
+}
+
+fn after_raw(x: u8) -> u8
+    requires { x < 10 }
+{
+    x
+}
+
+fn raw_hashes() -> &'static str {
+    r#"quote " requires { keep me } " end"#
+}
+
+fn raw_in_contract(s: &str) -> bool
+    requires { s != r#"}"# && s != r"\" && s.as_bytes() != br#"}"# && c_str_ok(cr#"}"#) }
+{
+    !s.is_empty()
+}
+'''
+        stripped = strip_source(src)
+        self.assertIn(r'r"\"', stripped)
+        self.assertIn(r'r#"quote " requires { keep me } " end"#', stripped)
+        self.assertNotIn("requires { x < 10 }", stripped)
+        self.assertNotIn('s != r#"}"#', stripped)
+        self.assertIn("!s.is_empty()", stripped)
+
     def test_strips_contracts_around_lifetimes_and_char_literals(self) -> None:
         src = """
 fn borrow<'a>(x: &'a u8) -> &'a u8
@@ -93,6 +122,60 @@ struct Ref<'a> {
         self.assertIn("fn borrow<'a>(x: &'a u8) -> &'a u8", stripped)
         self.assertIn("c != '}' && c != '\\'' && !s.is_empty()", stripped)
         self.assertIn("inner: &'a u8,", stripped)
+
+    def test_strips_ghost_with_comments(self) -> None:
+        src = """
+struct Guarded {
+    ghost inv_block: { /* { not a real brace */ x < 10 },
+    ghost inv_comma: /* a, b */ { y < 20 },
+    ghost inv_line: { // comment with { and ,
+        z < 30
+    },
+    value: usize,
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("ghost", stripped)
+        self.assertNotIn("inv_block", stripped)
+        self.assertNotIn("inv_comma", stripped)
+        self.assertNotIn("inv_line", stripped)
+        self.assertIn("value: usize,", stripped)
+        self.assertIn("struct Guarded {", stripped)
+
+    def test_strips_prove_with_parens_and_brackets(self) -> None:
+        src = """
+fn f(a: usize, b: usize) -> usize {
+    prove!(a + b < 256);
+    prove![a <= b];
+    a + b
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("prove!", stripped)
+        self.assertNotIn("256", stripped)
+        self.assertNotIn("<=", stripped)
+        self.assertIn("a + b", stripped)
+
+    def test_strips_ghost_with_brackets_generics_and_inline_struct_close(self) -> None:
+        src = """
+struct Complex {
+    ghost arr: [u8; 4],
+    ghost pair: Result<u8, u16>,
+    value: usize,
+}
+
+struct Inline { value: usize, ghost inv: { value < 10 } }
+
+fn after() -> usize { 1 }
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("ghost", stripped)
+        self.assertNotIn("4],", stripped)
+        self.assertNotIn("u16>,", stripped)
+        self.assertIn("struct Complex {", stripped)
+        self.assertIn("value: usize,", stripped)
+        self.assertIn("struct Inline { value: usize, }", stripped)
+        self.assertIn("fn after() -> usize { 1 }", stripped)
 
 
 if __name__ == "__main__":

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from scan_crate import (  # noqa: E402
+    AXIOM_LINE,
     declared_axioms,
     parse_axiom_file,
     scan_dialect,
@@ -24,6 +27,7 @@ from scan_crate import (  # noqa: E402
 from strip_dialect import strip_source, strip_tree  # noqa: E402
 
 THEOREM_AXIOMS = re.compile(r"--@ axioms \[([^\]]*)\]")
+CONDITIONAL_VERDICT = "conditional: its proofs may use these axioms"
 
 
 def die(message: str, code: int = 1) -> None:
@@ -99,6 +103,8 @@ def write_cargo_view(dialect_crate: Path, cargo_dir: Path, name: str) -> Path:
                 'edition = "2021"',
                 "publish = false",
                 "",
+                "[workspace]",
+                "",
                 "[[bin]]",
                 f'name = "{name}"',
                 'path = "src/main.rs"',
@@ -110,18 +116,57 @@ def write_cargo_view(dialect_crate: Path, cargo_dir: Path, name: str) -> Path:
     return cargo_dir / "Cargo.toml"
 
 
-def cargo_bin(manifest: Path, name: str) -> Path:
-    target = manifest.parent / "target" / "debug" / name
+def cargo_bin_from_json(stdout: str, manifest: Path, name: str) -> Path | None:
+    resolved_manifest = manifest.resolve()
+    matches: list[tuple[str, Path]] = []
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        executable = msg.get("executable")
+        if not executable:
+            continue
+        target = msg.get("target") or {}
+        if "bin" not in target.get("kind", []):
+            continue
+        manifest_path = msg.get("manifest_path")
+        if manifest_path and Path(manifest_path).resolve() != resolved_manifest:
+            continue
+        exe_path = Path(executable)
+        if exe_path.is_file():
+            matches.append((str(target.get("name", "")), exe_path))
+    for target_name, exe_path in matches:
+        if target_name == name:
+            return exe_path
+    if len(matches) == 1:
+        return matches[0][1]
+    return None
+
+
+def cargo_bin(manifest: Path, name: str, cargo_stdout: str = "") -> Path:
+    from_json = cargo_bin_from_json(cargo_stdout, manifest, name)
+    if from_json is not None:
+        return from_json
+    target_root = (
+        Path(os.environ["CARGO_TARGET_DIR"])
+        if os.environ.get("CARGO_TARGET_DIR")
+        else manifest.parent / "target"
+    )
+    target = target_root / "debug" / name
     if target.is_file():
         return target
     # cargo may use the package name from an existing manifest
-    debug = manifest.parent / "target" / "debug"
+    debug = target_root / "debug"
     if debug.is_dir():
         bins = [p for p in debug.iterdir() if p.is_file() and os.access(p, os.X_OK) and not p.suffix]
         if len(bins) == 1:
             return bins[0]
-    die(f"cargo did not produce an executable for {manifest}")
-    raise AssertionError
+    raise RuntimeError(f"cargo did not produce an executable for {manifest}")
 
 
 def existing_cargo_manifest(crate: Path) -> Path | None:
@@ -155,6 +200,45 @@ def find_rattle_artifacts(binary: Path) -> tuple[Path | None, Path | None]:
     if not theorem.is_file():
         theorem = stem.with_suffix(".theorem")
     return (theorem if theorem.is_file() else None, axioms if axioms.is_file() else None)
+
+
+def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None, Path | None]:
+    candidates: list[Path] = []
+    for line in stdout.splitlines():
+        entry = line.strip()
+        if entry.endswith(".bin"):
+            candidate = Path(entry)
+            if candidate.is_file() and candidate not in candidates:
+                candidates.append(candidate)
+    if rattle_bin not in candidates:
+        candidates.append(rattle_bin)
+
+    fallback_axioms: Path | None = None
+    for candidate in candidates:
+        theorem, axiom_file = find_rattle_artifacts(candidate)
+        if axiom_file is not None and fallback_axioms is None:
+            fallback_axioms = axiom_file
+        if theorem is not None:
+            return (theorem, axiom_file or fallback_axioms)
+    return (None, fallback_axioms)
+
+
+def collect_verdict_axioms(
+    theorem: Path,
+    axiom_file: Path | None,
+    combined_output: str,
+) -> tuple[set[str], str | None]:
+    parsed_file_axioms = parse_axiom_file(axiom_file) if axiom_file else []
+    found_axioms = set(parsed_file_axioms)
+    found_axioms |= theorem_axioms(theorem)
+    is_conditional = CONDITIONAL_VERDICT in combined_output
+    if is_conditional:
+        found_axioms.update(AXIOM_LINE.findall(combined_output))
+    if axiom_file and axiom_file.is_file() and not parsed_file_axioms:
+        return (found_axioms, f"unexpected .axioms file {axiom_file}")
+    if is_conditional and not found_axioms:
+        return (found_axioms, "conditional verdict reported axioms that could not be parsed")
+    return (found_axioms, None)
 
 
 def theorem_axioms(theorem: Path | None) -> set[str]:
@@ -198,7 +282,13 @@ def write_output(key: str, value: str) -> None:
 
 
 def parse_args_list(raw: str) -> list[str]:
-    return [part for part in raw.split() if part]
+    if not raw.strip():
+        return []
+    try:
+        return shlex.split(raw)
+    except ValueError as exc:
+        die(f"invalid args {raw!r}: {exc}")
+        raise AssertionError
 
 
 AXIOM_NAME = re.compile(r"^[A-Za-z0-9_.'-]+$")
@@ -261,8 +351,12 @@ def main() -> int:
         write_output("digest-parity", status["parity"])
         return exit_code
 
-    scan_errors = scan_dialect(crate) + scan_unproved(crate)
-    unexpected_declared = sorted(declared_axioms(crate) - allowed_set)
+    rattle_crate = work / "rattle-crate"
+    copy_crate(crate, rattle_crate)
+    apply_harness(rattle_crate, ns.harness.resolve() if ns.harness else None)
+
+    scan_errors = scan_dialect(rattle_crate) + scan_unproved(rattle_crate)
+    unexpected_declared = sorted(declared_axioms(rattle_crate) - allowed_set)
     for name in unexpected_declared:
         scan_errors.append(f"unexpected axiom {name}")
     if scan_errors:
@@ -272,9 +366,6 @@ def main() -> int:
         exit_code = 1
         return finish()
 
-    rattle_crate = work / "rattle-crate"
-    copy_crate(crate, rattle_crate)
-    apply_harness(rattle_crate, ns.harness.resolve() if ns.harness else None)
     find_entry(rattle_crate)
 
     prog_args = parse_args_list(ns.args)
@@ -290,12 +381,25 @@ def main() -> int:
             if manifest is None:
                 die(f"rustc crate {rustc_root} has no Cargo.toml")
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest), "--offline"],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                    "--offline",
+                ],
                 capture_output=True,
             )
             if built.returncode != 0:
                 built = run(
-                    ["cargo", "build", "--manifest-path", str(manifest)],
+                    [
+                        "cargo",
+                        "build",
+                        "--manifest-path",
+                        str(manifest),
+                        "--message-format=json-render-diagnostics",
+                    ],
                     capture_output=True,
                 )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -308,11 +412,17 @@ def main() -> int:
             match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
             if match:
                 package = match.group(1)
-            rustc_bin = cargo_bin(manifest, package)
+            rustc_bin = cargo_bin(manifest, package, built.stdout)
         elif rustc_needs_strip(rattle_crate):
             manifest = write_cargo_view(rattle_crate, work / "rustc-view", name)
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest)],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                ],
                 capture_output=True,
             )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -320,12 +430,18 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed for stripped dialect source")
-            rustc_bin = cargo_bin(manifest, name)
+            rustc_bin = cargo_bin(manifest, name, built.stdout)
         else:
             manifest = existing_cargo_manifest(rattle_crate)
             assert manifest is not None
             built = run(
-                ["cargo", "build", "--manifest-path", str(manifest)],
+                [
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    str(manifest),
+                    "--message-format=json-render-diagnostics",
+                ],
                 capture_output=True,
             )
             (work / "cargo-rustc.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -333,7 +449,7 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed")
-            rustc_bin = cargo_bin(manifest, name)
+            rustc_bin = cargo_bin(manifest, name, built.stdout)
         rustc_code = run_program(rustc_bin, prog_args, rustc_stdout, rustc_stderr)
         if rustc_code != 0:
             status["rustc"] = f"failed (exit {rustc_code})"
@@ -391,28 +507,15 @@ def main() -> int:
         status["axioms"] = "n/a"
         return finish()
 
-    # Locate theorem / axioms beside the cache binary printed by rattle-run, or the copied output.
-    cache_bin = None
-    for line in built.stdout.splitlines():
-        if line.endswith(".bin") and Path(line).is_file():
-            cache_bin = Path(line)
-    artifact_bin = cache_bin or rattle_bin
-    theorem, axiom_file = find_rattle_artifacts(artifact_bin)
-    if theorem is None:
-        # rattle-run -o copies only the executable; search the cache dir of the printed path
-        if cache_bin is not None:
-            theorem, axiom_file = find_rattle_artifacts(cache_bin)
+    # Locate theorem / axioms beside any cache binary printed by rattle-run, or the copied output.
+    theorem, axiom_file = locate_rattle_artifacts(built.stdout, rattle_bin)
     if theorem is None:
         status["rattle"] = "failed"
         notes.append("proved build produced no theorem; refusing an unproved result")
         exit_code = 1
         return finish()
 
-    found_axioms = set(parse_axiom_file(axiom_file)) if axiom_file else set()
-    found_axioms |= theorem_axioms(theorem)
-    if "conditional: its proofs may use these axioms" in combined and not found_axioms:
-        # stderr listed axioms even if the file was elsewhere
-        found_axioms.update(re.findall(r"^axiom\s+([A-Za-z0-9_.'-]+)", combined, re.MULTILINE))
+    found_axioms, axiom_error = collect_verdict_axioms(theorem, axiom_file, combined)
     status["axioms"] = str(len(found_axioms))
     unexpected = sorted(found_axioms - allowed_set)
     if unexpected:
@@ -420,9 +523,9 @@ def main() -> int:
         notes.append("unexpected axioms: " + ", ".join(unexpected))
         exit_code = 1
         return finish()
-    if axiom_file and axiom_file.is_file() and not found_axioms:
+    if axiom_error:
         status["rattle"] = "failed"
-        notes.append(f"unexpected .axioms file {axiom_file}")
+        notes.append(axiom_error)
         exit_code = 1
         return finish()
 
