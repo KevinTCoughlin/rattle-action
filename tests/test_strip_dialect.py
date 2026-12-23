@@ -63,6 +63,33 @@ fn add(a: usize, b: usize) -> usize {
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))
 
+    def test_strips_contracts_around_lifetimes_and_char_literals(self) -> None:
+        src = """
+fn borrow<'a>(x: &'a u8) -> &'a u8
+    requires { *x < 10 }
+{
+    x
+}
+
+fn check(s: &'static str, c: char) -> bool
+    ensures { let _: &'static str = s; c != '}' && c != '\\'' }
+{
+    c != '}' && c != '\\'' && !s.is_empty()
+}
+
+struct Ref<'a> {
+    ghost tag: &'a str,
+    inner: &'a u8,
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("requires", stripped)
+        self.assertNotIn("ensures", stripped)
+        self.assertNotIn("ghost", stripped)
+        self.assertIn("fn borrow<'a>(x: &'a u8) -> &'a u8", stripped)
+        self.assertIn("c != '}' && c != '\\'' && !s.is_empty()", stripped)
+        self.assertIn("inner: &'a u8,", stripped)
+
 
 if __name__ == "__main__":
     unittest.main()
