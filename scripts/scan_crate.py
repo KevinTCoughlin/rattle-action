@@ -19,8 +19,8 @@ DIALECT_PATTERNS = (
 
 PROVED_FALSE = re.compile(r"proved\s*=\s*False")
 AXIOM_LINE = re.compile(r"^\s*axiom\s+([A-Za-z0-9_.'-]+)", re.MULTILINE)
-BUILD_AXIOMS = re.compile(r"axioms\s*=\s*\[(.*?)\]", re.DOTALL)
-STRING = re.compile(r'"([^"]+)"')
+BUILD_AXIOMS = re.compile(r"axioms\s*=\s*(?:\[(.*?)\]|\((.*?)\))", re.DOTALL)
+STRING = re.compile(r'"([^"]+)"|\'([^\']+)\'')
 
 
 def iter_sources(crate: Path) -> list[Path]:
@@ -67,8 +67,10 @@ def declared_axioms(crate: Path) -> set[str]:
                 names.add(path.name)
         if path.name in {"BUILD", "BUILD.bazel"} or path.suffix == ".bzl":
             text = path.read_text(encoding="utf-8", errors="replace")
-            for block in BUILD_AXIOMS.findall(text):
-                names.update(STRING.findall(block))
+            for list_block, tuple_block in BUILD_AXIOMS.findall(text):
+                block = list_block or tuple_block
+                for dq, sq in STRING.findall(block):
+                    names.add(dq or sq)
     return names
 
 

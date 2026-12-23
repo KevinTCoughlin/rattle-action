@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,25 @@ class ScanCrateTests(unittest.TestCase):
         self.assertEqual(scan_dialect(crate), [])
         self.assertEqual(scan_unproved(crate), [])
         self.assertEqual(declared_axioms(crate), set())
+
+    def test_declared_axioms_supports_single_quoted_and_tuple_build_axioms(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            crate = Path(td)
+            (crate / "BUILD.bazel").write_text(
+                'rattle_binary(\n'
+                '    name = "app",\n'
+                "    axioms = ['single.ax', \"double.ax\"],\n"
+                ')\n'
+                'rattle_binary(\n'
+                '    name = "app2",\n'
+                "    axioms = ('tuple.ax',),\n"
+                ')\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                declared_axioms(crate),
+                {"single.ax", "double.ax", "tuple.ax"},
+            )
 
 
 if __name__ == "__main__":
