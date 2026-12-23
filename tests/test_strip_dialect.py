@@ -142,6 +142,41 @@ struct Guarded {
         self.assertIn("value: usize,", stripped)
         self.assertIn("struct Guarded {", stripped)
 
+    def test_strips_prove_with_parens_and_brackets(self) -> None:
+        src = """
+fn f(a: usize, b: usize) -> usize {
+    prove!(a + b < 256);
+    prove![a <= b];
+    a + b
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("prove!", stripped)
+        self.assertNotIn("256", stripped)
+        self.assertNotIn("<=", stripped)
+        self.assertIn("a + b", stripped)
+
+    def test_strips_ghost_with_brackets_generics_and_inline_struct_close(self) -> None:
+        src = """
+struct Complex {
+    ghost arr: [u8; 4],
+    ghost pair: Result<u8, u16>,
+    value: usize,
+}
+
+struct Inline { value: usize, ghost inv: { value < 10 } }
+
+fn after() -> usize { 1 }
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("ghost", stripped)
+        self.assertNotIn("4],", stripped)
+        self.assertNotIn("u16>,", stripped)
+        self.assertIn("struct Complex {", stripped)
+        self.assertIn("value: usize,", stripped)
+        self.assertIn("struct Inline { value: usize, }", stripped)
+        self.assertIn("fn after() -> usize { 1 }", stripped)
+
 
 if __name__ == "__main__":
     unittest.main()
