@@ -198,7 +198,7 @@ def _skip_quoted(text: str, i: int) -> int | None:
     return None
 
 
-def _skip_braces(text: str, i: int) -> int:
+def _skip_balanced(text: str, i: int, open_ch: str = "{", close_ch: str = "}") -> int:
     depth = 0
     n = len(text)
     while i < n:
@@ -221,9 +221,9 @@ def _skip_braces(text: str, i: int) -> int:
             while i < n and text[i] != "\n":
                 i += 1
             continue
-        if ch == "{":
+        if ch == open_ch:
             depth += 1
-        elif ch == "}":
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
                 return i + 1
@@ -231,13 +231,18 @@ def _skip_braces(text: str, i: int) -> int:
     return n
 
 
+def _skip_braces(text: str, i: int) -> int:
+    return _skip_balanced(text, i, "{", "}")
+
+
 def _skip_prove(text: str, i: int) -> int:
     i += len("prove!")
     n = len(text)
     while i < n and text[i].isspace():
         i += 1
-    if i < n and text[i] == "{":
-        i = _skip_braces(text, i)
+    delims = {"{": "}", "(": ")", "[": "]"}
+    if i < n and text[i] in delims:
+        i = _skip_balanced(text, i, text[i], delims[text[i]])
     while i < n and text[i] in " \t":
         i += 1
     if i < n and text[i] == ";":
@@ -250,6 +255,8 @@ def _skip_ghost(text: str, i: int) -> int:
     i += len("ghost")
     depth_brace = 0
     depth_paren = 0
+    depth_bracket = 0
+    depth_angle = 0
     while i < n:
         ch = text[i]
         raw_end = _skip_raw_string(text, i)
@@ -273,14 +280,36 @@ def _skip_ghost(text: str, i: int) -> int:
         if ch == "{":
             depth_brace += 1
         elif ch == "}":
+            if depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+                return i
             depth_brace = max(0, depth_brace - 1)
         elif ch == "(":
             depth_paren += 1
         elif ch == ")":
             depth_paren = max(0, depth_paren - 1)
-        elif ch in ",;" and depth_brace == 0 and depth_paren == 0:
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket = max(0, depth_bracket - 1)
+        elif ch == "<" and depth_brace == 0:
+            depth_angle += 1
+        elif ch == ">" and depth_brace == 0:
+            depth_angle = max(0, depth_angle - 1)
+        elif (
+            ch in ",;"
+            and depth_brace == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_angle == 0
+        ):
             return i + 1
-        elif ch == "\n" and depth_brace == 0 and depth_paren == 0:
+        elif (
+            ch == "\n"
+            and depth_brace == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_angle == 0
+        ):
             # ghost import or field may end at newline after a closing brace
             rest = text[i + 1 :].lstrip()
             if rest.startswith(("fn ", "pub ", "struct ", "enum ", "impl ", "trait ", "mod ", "use ", "}")):
