@@ -9,6 +9,10 @@ from strip_dialect import strip_source  # noqa: E402
 
 
 class StripDialectTests(unittest.TestCase):
+    def test_ignores_bracket_in_attribute_comment(self) -> None:
+        src = "#[total /* [ */]\nfn keep() {}\n"
+        self.assertEqual(strip_source(src), "fn keep() {}\n")
+
     def test_strips_contracts_and_dialect(self) -> None:
         src = """
 #![dialect(Rust)]

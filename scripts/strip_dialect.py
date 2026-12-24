@@ -62,7 +62,6 @@ def strip_source(text: str) -> str:
             continue
 
         if text.startswith("#!", i) or text.startswith("#[", i):
-            start = i
             j = i + 1
             if j < n and text[j] == "!":
                 j += 1
@@ -75,18 +74,7 @@ def strip_source(text: str) -> str:
                 j += 1
             name = text[name_start:j]
             if name in ATTRS:
-                depth = 0
-                k = start
-                while k < n:
-                    if text[k] == "[":
-                        depth += 1
-                    elif text[k] == "]":
-                        depth -= 1
-                        if depth == 0:
-                            k += 1
-                            break
-                    k += 1
-                i = k
+                i = _skip_balanced(text, i, "[", "]")
                 if i < n and text[i] == "\n" and (not out or out[-1] == "\n"):
                     i += 1
                 continue
