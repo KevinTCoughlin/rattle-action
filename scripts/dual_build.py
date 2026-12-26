@@ -19,15 +19,20 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from scan_crate import (  # noqa: E402
     AXIOM_LINE,
+    _strip_comments_and_strings,
     declared_axioms,
     parse_axiom_file,
     scan_dialect,
     scan_unproved,
 )
-from strip_dialect import strip_source, strip_tree  # noqa: E402
+from strip_dialect import ATTRS, strip_source, strip_tree  # noqa: E402
 
 THEOREM_AXIOMS = re.compile(r"--@ axioms \[([^\]]*)\]")
 CONDITIONAL_VERDICT = "conditional: its proofs may use these axioms"
+RATTLE_ATTR_RE = re.compile(
+    r"#!?\[\s*(?:" + "|".join(re.escape(attr) for attr in ATTRS) + r")\b"
+)
+RATTLE_SYNTAX_RE = re.compile(r"\b(?:requires|ensures)\s*\{|\bghost\b|\bprove\s*!")
 
 
 def die(message: str, code: int = 1) -> None:
@@ -188,12 +193,18 @@ def existing_cargo_manifest(crate: Path) -> Path | None:
     return manifest if manifest.is_file() else None
 
 
+def cargo_package_name(manifest: Path, fallback: str) -> str:
+    cargo_toml = manifest.read_text(encoding="utf-8")
+    match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
+    return match.group(1) if match else fallback
+
+
 def rustc_needs_strip(crate: Path) -> bool:
     if any(crate.rglob("*.rt")):
         return True
     for path in crate.rglob("*.rs"):
-        text = path.read_text(encoding="utf-8")
-        if re.search(r"\b(requires|ensures|ghost)\b|#!\[\s*dialect|prove!", text):
+        code = _strip_comments_and_strings(path.read_text(encoding="utf-8"))
+        if RATTLE_ATTR_RE.search(code) or RATTLE_SYNTAX_RE.search(code):
             return True
     return existing_cargo_manifest(crate) is None
 
@@ -216,7 +227,7 @@ def find_rattle_artifacts(binary: Path) -> tuple[Path | None, Path | None]:
     return (theorem if theorem.is_file() else None, axioms if axioms.is_file() else None)
 
 
-def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None, Path | None]:
+def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None, list[Path]]:
     candidates: list[Path] = []
     for line in stdout.splitlines():
         entry = line.strip()
@@ -227,29 +238,43 @@ def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None,
     if rattle_bin not in candidates:
         candidates.append(rattle_bin)
 
-    fallback_axioms: Path | None = None
+    found_theorem: Path | None = None
+    axiom_files: list[Path] = []
     for candidate in candidates:
         theorem, axiom_file = find_rattle_artifacts(candidate)
-        if axiom_file is not None and fallback_axioms is None:
-            fallback_axioms = axiom_file
-        if theorem is not None:
-            return (theorem, axiom_file or fallback_axioms)
-    return (None, fallback_axioms)
+        if found_theorem is None and theorem is not None:
+            found_theorem = theorem
+        if axiom_file is not None and axiom_file not in axiom_files:
+            axiom_files.append(axiom_file)
+    return (found_theorem, axiom_files)
 
 
 def collect_verdict_axioms(
     theorem: Path,
-    axiom_file: Path | None,
+    axiom_files: Path | list[Path] | None,
     combined_output: str,
 ) -> tuple[set[str], str | None]:
-    parsed_file_axioms = parse_axiom_file(axiom_file) if axiom_file else []
-    found_axioms = set(parsed_file_axioms)
+    if axiom_files is None:
+        files: list[Path] = []
+    elif isinstance(axiom_files, Path):
+        files = [axiom_files]
+    else:
+        files = list(axiom_files)
+
+    found_axioms: set[str] = set()
+    unparseable_file: Path | None = None
+    for axiom_file in files:
+        parsed_file_axioms = parse_axiom_file(axiom_file)
+        found_axioms.update(parsed_file_axioms)
+        if axiom_file.is_file() and not parsed_file_axioms and unparseable_file is None:
+            unparseable_file = axiom_file
+
     found_axioms |= theorem_axioms(theorem)
     is_conditional = CONDITIONAL_VERDICT in combined_output
     if is_conditional:
         found_axioms.update(AXIOM_LINE.findall(combined_output))
-    if axiom_file and axiom_file.is_file() and not parsed_file_axioms:
-        return (found_axioms, f"unexpected .axioms file {axiom_file}")
+    if unparseable_file is not None:
+        return (found_axioms, f"unexpected .axioms file {unparseable_file}")
     if is_conditional and not found_axioms:
         return (found_axioms, "conditional verdict reported axioms that could not be parsed")
     return (found_axioms, None)
@@ -421,11 +446,7 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed for rustc crate")
-            package = name
-            cargo_toml = manifest.read_text(encoding="utf-8")
-            match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
-            if match:
-                package = match.group(1)
+            package = cargo_package_name(manifest, name)
             rustc_bin = cargo_bin(manifest, package, built.stdout)
         elif rustc_needs_strip(rattle_crate):
             manifest = write_cargo_view(rattle_crate, work / "rustc-view", name)
@@ -444,7 +465,8 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed for stripped dialect source")
-            rustc_bin = cargo_bin(manifest, name, built.stdout)
+            package = cargo_package_name(manifest, name)
+            rustc_bin = cargo_bin(manifest, package, built.stdout)
         else:
             manifest = existing_cargo_manifest(rattle_crate)
             assert manifest is not None
@@ -463,7 +485,8 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed")
-            rustc_bin = cargo_bin(manifest, name, built.stdout)
+            package = cargo_package_name(manifest, name)
+            rustc_bin = cargo_bin(manifest, package, built.stdout)
         rustc_code = run_program(rustc_bin, prog_args, rustc_stdout, rustc_stderr)
         if rustc_code != 0:
             status["rustc"] = f"failed (exit {rustc_code})"
@@ -525,14 +548,14 @@ def main() -> int:
         return finish()
 
     # Locate theorem / axioms beside any cache binary printed by rattle-run, or the copied output.
-    theorem, axiom_file = locate_rattle_artifacts(built.stdout, rattle_bin)
+    theorem, axiom_files = locate_rattle_artifacts(built.stdout, rattle_bin)
     if theorem is None:
         status["rattle"] = "failed"
         notes.append("proved build produced no theorem; refusing an unproved result")
         exit_code = 1
         return finish()
 
-    found_axioms, axiom_error = collect_verdict_axioms(theorem, axiom_file, combined)
+    found_axioms, axiom_error = collect_verdict_axioms(theorem, axiom_files, combined)
     status["axioms"] = str(len(found_axioms))
     unexpected = sorted(found_axioms - allowed_set)
     if unexpected:

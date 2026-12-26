@@ -429,6 +429,125 @@ out.chmod(out.stat().st_mode | stat.S_IXUSR)
             self.assertEqual(outputs3.get("rattle-status"), "passed")
             self.assertEqual(outputs3.get("axiom-count"), "0")
 
+    def test_locate_artifacts_scans_all_candidates_for_verdict_axioms(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            cache_dir = tmp / "rattle-cache"
+            cache_dir.mkdir()
+
+            # Candidate 1 (cache_bin) has .theorem without .verdict.axioms;
+            # Candidate 2 (rattle_bin / -o) has .verdict.axioms with an unapproved axiom.
+            rattle_run = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+cache_bin = Path({str(cache_dir / 'crate.bin')!r})
+cache_bin.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+cache_bin.chmod(cache_bin.stat().st_mode | stat.S_IXUSR)
+cache_bin.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+(out.parent / "rattle.verdict.axioms").write_text("axiom Secret.ax\\n", encoding="utf-8")
+print(cache_bin)
+print(out)
+"""
+            rc, stdout, _, outputs = self._run_dual_build(tmp, crate, rattle_run)
+            self.assertEqual(rc, 1)
+            self.assertEqual(outputs.get("rattle-status"), "failed")
+            self.assertIn("Secret.ax", stdout)
+
+    def test_rustc_needs_strip_handles_attrs_and_ignores_comments_or_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # Crate with Cargo.toml + #[total] in .rs must be stripped for rustc.
+            attr_crate = tmp / "attr-crate"
+            (attr_crate / "src").mkdir(parents=True)
+            (attr_crate / "Cargo.toml").write_text(
+                '[package]\nname = "attr-crate"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (attr_crate / "src" / "main.rs").write_text(
+                "#[total]\nfn main() {}\n", encoding="utf-8"
+            )
+            self.assertTrue(dual_build.rustc_needs_strip(attr_crate))
+
+            # Plain .rs crate with Cargo.toml whose comments/strings mention keywords
+            # must NOT trigger stripping (preserving its Cargo.toml).
+            plain_crate = tmp / "plain-crate"
+            (plain_crate / "src").mkdir(parents=True)
+            (plain_crate / "Cargo.toml").write_text(
+                '[package]\nname = "plain-crate"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (plain_crate / "src" / "main.rs").write_text(
+                '// requires rustc 1.80\nfn main() { let _s = "ghost ensures { x }"; }\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(dual_build.rustc_needs_strip(plain_crate))
+
+            # Plain .rs crate with hyphenated Cargo.toml package name and multiple bins
+            # must select the package binary by its Cargo.toml name.
+            fake_bin = tmp / "fake-bin"
+            _write_executable(
+                fake_bin / "cargo",
+                f"""#!{sys.executable}
+import json, stat, sys
+from pathlib import Path
+manifest = Path(sys.argv[sys.argv.index("--manifest-path") + 1]).resolve()
+for bin_name, out_text in (("helper", "wrong"), ("plain-crate", "ok")):
+    exe = manifest.parent / "target" / "debug" / bin_name
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text(f"#!/bin/sh\\nprintf '{{out_text}}\\\\n'\\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    print(json.dumps({{
+        "reason": "compiler-artifact",
+        "manifest_path": str(manifest),
+        "target": {{"kind": ["bin"], "name": bin_name}},
+        "executable": str(exe),
+    }}))
+""",
+            )
+            rattle_home = tmp / "rattle-home"
+            _write_executable(
+                rattle_home / "bin" / "rattle-run",
+                f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+""",
+            )
+            work_dir = tmp / "work"
+            gh_out = tmp / "gh_out.txt"
+            argv = [
+                "dual_build.py",
+                "--crate",
+                str(plain_crate),
+                "--work-dir",
+                str(work_dir),
+                "--rattle-home",
+                str(rattle_home),
+            ]
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = dual_build.main()
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
