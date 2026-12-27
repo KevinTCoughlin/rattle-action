@@ -2,7 +2,7 @@
 
 Reusable GitHub Action and workflow that compile the same Rust-dialect crate with `rustc`/`cargo` and with **proved** `rattle`, then fail if the harness stdout digests diverge.
 
-This fills a CI gap around [anthropics/rattle](https://github.com/anthropics/rattle): upstream ships source only, and a cold bootstrap takes hours. The action installs the unofficial Linux x86-64 prebuilt from [mikamika06/rattleup](https://github.com/mikamika06/rattleup) (`rattle-3237c1496`, compiler SHA-256 `f33002fb…`), which reuses recorded standard-library proofs. It does not bootstrap the compiler, and it never falls back to `rattle-run --unproved`.
+This fills a CI gap around [anthropics/rattle](https://github.com/anthropics/rattle): upstream ships source only, and a cold bootstrap takes hours. The action installs the unofficial Linux x86-64 prebuilt that was published as `mikamika06/rattleup` (`rattle-3237c1496`, compiler SHA-256 `f33002fb…`). That repository is gone, so the action downloads a byte-identical, checksum-pinned copy from [this repository's releases](https://github.com/KevinTCoughlin/rattle-action/releases/tag/rattleup-rattle-3237c1496). The build reuses recorded standard-library proofs. It does not bootstrap the compiler, and it never falls back to `rattle-run --unproved`.
 
 Rattle itself is x86-64 Linux with AVX2. These workflows run on `ubuntu-24.04` only.
 

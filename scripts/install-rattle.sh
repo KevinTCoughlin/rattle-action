@@ -6,7 +6,9 @@ RATTLEUP_TAG=${RATTLEUP_TAG:-rattle-3237c1496}
 ARCHIVE_NAME=${ARCHIVE_NAME:-rattle-x86_64-linux.tar.zst}
 ARCHIVE_SHA256=${ARCHIVE_SHA256:-71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f}
 COMPILER_SHA256=${COMPILER_SHA256:-f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0}
-DOWNLOAD_URL=${DOWNLOAD_URL:-https://github.com/mikamika06/rattleup/releases/download/${RATTLEUP_TAG}/${ARCHIVE_NAME}}
+# mikamika06/rattleup, the original host, was deleted. This repository mirrors
+# the same archive byte for byte; ARCHIVE_SHA256 below still guards it.
+DOWNLOAD_URL=${DOWNLOAD_URL:-https://github.com/KevinTCoughlin/rattle-action/releases/download/rattleup-${RATTLEUP_TAG}/${ARCHIVE_NAME}}
 RATTLE_HOME=${RATTLE_HOME:-$HOME/.rattle}
 CACHE_DIR=${RATTLE_ARCHIVE_CACHE:-$HOME/.cache/rattle-dual-build}
 
