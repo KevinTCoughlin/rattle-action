@@ -23,13 +23,12 @@ DIALECT_PATTERNS = (
     (re.compile(r"\binclude_bytes\s*!"), "include_bytes! is outside Rattle's dialect"),
     (re.compile(r"\basm\s*!"), "asm! is outside Rattle's dialect"),
     (re.compile(r"#\s*\[\s*proc_macro"), "procedural macros are outside Rattle's dialect"),
-    (re.compile(r"repr\s*\(\s*packed"), "repr(packed) is outside Rattle's dialect"),
+    (re.compile(r"\brepr\s*\((?:[^()]|\([^()]*\))*\bpacked\b"), "repr(packed) is outside Rattle's dialect"),
 )
 
 PROVED_FALSE = re.compile(r"\bproved\s*=\s*False\b")
 AXIOM_LINE = re.compile(r"^\s*axiom\s+([A-Za-z0-9_.'-]+)", re.MULTILINE)
-BUILD_AXIOMS = re.compile(r"\baxioms\s*=\s*(?:\[(.*?)\]|\((.*?)\))", re.DOTALL)
-STRING = re.compile(r'"([^"]+)"|\'([^\']+)\'')
+BUILD_AXIOMS_KEY = re.compile(r"axioms\s*=(?!=)\s*")
 
 
 def _iter_crate_files(crate: Path) -> list[Path]:
@@ -136,6 +135,120 @@ def scan_unproved(crate: Path) -> list[str]:
     return errors
 
 
+def _consume_starlark_string(text: str, i: int) -> tuple[str, int]:
+    ch = text[i]
+    quote = text[i : i + 3] if text[i : i + 3] == ch * 3 else ch
+    i += len(quote)
+    chars: list[str] = []
+    n = len(text)
+    while i < n:
+        if text[i] == "\\" and i + 1 < n:
+            chars.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith(quote, i):
+            return ("".join(chars), i + len(quote))
+        if len(quote) == 1 and text[i] == "\n":
+            return ("".join(chars), i + 1)
+        chars.append(text[i])
+        i += 1
+    return ("".join(chars), n)
+
+
+def _skip_starlark_balanced(text: str, start: int) -> int:
+    pairs = {"[": "]", "(": ")", "{": "}"}
+    stack: list[str] = []
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            _, i = _consume_starlark_string(text, i)
+            continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i + 1
+        i += 1
+    return n
+
+
+def _extract_starlark_axiom_strings(block: str) -> set[str]:
+    values: set[str] = set()
+    i = 0
+    n = len(block)
+    brace_depth = 0
+    while i < n:
+        ch = block[i]
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif ch in ('"', "'"):
+            value, end = _consume_starlark_string(block, i)
+            j = end
+            while j < n and block[j].isspace():
+                j += 1
+            is_dict_key = brace_depth > 0 and j < n and block[j] == ":"
+            if value and not is_dict_key:
+                values.add(value)
+            i = end
+            continue
+        i += 1
+    return values
+
+
+def _extract_build_axioms(text: str) -> set[str]:
+    names: set[str] = set()
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            _, i = _consume_starlark_string(text, i)
+            continue
+        if ch == "a" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            match = BUILD_AXIOMS_KEY.match(text, i)
+            if match is not None:
+                j = match.end()
+                while j < n:
+                    while j < n and text[j].isspace():
+                        j += 1
+                    if j >= n:
+                        break
+                    if text[j] in "([{":
+                        end = _skip_starlark_balanced(text, j)
+                        names.update(_extract_starlark_axiom_strings(text[j:end]))
+                        j = end
+                    elif text[j] in ('"', "'"):
+                        value, j = _consume_starlark_string(text, j)
+                        if value:
+                            names.add(value)
+                    elif text[j].isalpha() or text[j] == "_":
+                        while j < n and (text[j].isalnum() or text[j] in "_."):
+                            j += 1
+                        while j < n and text[j].isspace():
+                            j += 1
+                        if j < n and text[j] == "(":
+                            end = _skip_starlark_balanced(text, j)
+                            names.update(_extract_starlark_axiom_strings(text[j:end]))
+                            j = end
+                    else:
+                        break
+                    while j < n and text[j].isspace():
+                        j += 1
+                    if j < n and text[j] == "+":
+                        j += 1
+                        continue
+                    break
+                i = j
+                continue
+        i += 1
+    return names
+
+
 def declared_axioms(crate: Path) -> set[str]:
     names: set[str] = set()
     for path in _iter_crate_files(crate):
@@ -146,10 +259,7 @@ def declared_axioms(crate: Path) -> set[str]:
                 names.add(path.name)
         if path.name in {"BUILD", "BUILD.bazel"} or path.suffix == ".bzl":
             text = _strip_starlark_comments(path.read_text(encoding="utf-8", errors="replace"))
-            for list_block, tuple_block in BUILD_AXIOMS.findall(text):
-                block = list_block or tuple_block
-                for dq, sq in STRING.findall(block):
-                    names.add(dq or sq)
+            names.update(_extract_build_axioms(text))
     return names
 
 
