@@ -459,6 +459,36 @@ print(out)
             self.assertEqual(outputs.get("rattle-status"), "failed")
             self.assertIn("Secret.ax", stdout)
 
+    def test_locate_artifacts_scans_all_candidates_for_theorem_axioms(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            cache_dir = tmp / "rattle-cache"
+            cache_dir.mkdir()
+
+            # Candidate 1 (cache_bin) has a clean .theorem;
+            # Candidate 2 (rattle_bin / -o) has a .theorem declaring an unapproved axiom.
+            rattle_run = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+cache_bin = Path({str(cache_dir / 'crate.bin')!r})
+cache_bin.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+cache_bin.chmod(cache_bin.stat().st_mode | stat.S_IXUSR)
+cache_bin.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text('--@ axioms ["Secret.ax"]\\n', encoding="utf-8")
+print(cache_bin)
+print(out)
+"""
+            rc, stdout, _, outputs = self._run_dual_build(tmp, crate, rattle_run)
+            self.assertEqual(rc, 1)
+            self.assertEqual(outputs.get("rattle-status"), "failed")
+            self.assertIn("Secret.ax", stdout)
+
     def test_rustc_needs_strip_handles_attrs_and_ignores_comments_or_strings(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

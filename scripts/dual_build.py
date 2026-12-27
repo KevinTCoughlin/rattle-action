@@ -227,7 +227,7 @@ def find_rattle_artifacts(binary: Path) -> tuple[Path | None, Path | None]:
     return (theorem if theorem.is_file() else None, axioms if axioms.is_file() else None)
 
 
-def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None, list[Path]]:
+def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[list[Path], list[Path]]:
     candidates: list[Path] = []
     for line in stdout.splitlines():
         entry = line.strip()
@@ -238,22 +238,29 @@ def locate_rattle_artifacts(stdout: str, rattle_bin: Path) -> tuple[Path | None,
     if rattle_bin not in candidates:
         candidates.append(rattle_bin)
 
-    found_theorem: Path | None = None
+    theorem_files: list[Path] = []
     axiom_files: list[Path] = []
     for candidate in candidates:
         theorem, axiom_file = find_rattle_artifacts(candidate)
-        if found_theorem is None and theorem is not None:
-            found_theorem = theorem
+        if theorem is not None and theorem not in theorem_files:
+            theorem_files.append(theorem)
         if axiom_file is not None and axiom_file not in axiom_files:
             axiom_files.append(axiom_file)
-    return (found_theorem, axiom_files)
+    return (theorem_files, axiom_files)
 
 
 def collect_verdict_axioms(
-    theorem: Path,
+    theorem: Path | list[Path] | None,
     axiom_files: Path | list[Path] | None,
     combined_output: str,
 ) -> tuple[set[str], str | None]:
+    if theorem is None:
+        theorems: list[Path] = []
+    elif isinstance(theorem, Path):
+        theorems = [theorem]
+    else:
+        theorems = list(theorem)
+
     if axiom_files is None:
         files: list[Path] = []
     elif isinstance(axiom_files, Path):
@@ -269,7 +276,8 @@ def collect_verdict_axioms(
         if axiom_file.is_file() and not parsed_file_axioms and unparseable_file is None:
             unparseable_file = axiom_file
 
-    found_axioms |= theorem_axioms(theorem)
+    for theorem_file in theorems:
+        found_axioms |= theorem_axioms(theorem_file)
     is_conditional = CONDITIONAL_VERDICT in combined_output
     if is_conditional:
         found_axioms.update(AXIOM_LINE.findall(combined_output))
@@ -548,14 +556,14 @@ def main() -> int:
         return finish()
 
     # Locate theorem / axioms beside any cache binary printed by rattle-run, or the copied output.
-    theorem, axiom_files = locate_rattle_artifacts(built.stdout, rattle_bin)
-    if theorem is None:
+    theorems, axiom_files = locate_rattle_artifacts(built.stdout, rattle_bin)
+    if not theorems:
         status["rattle"] = "failed"
         notes.append("proved build produced no theorem; refusing an unproved result")
         exit_code = 1
         return finish()
 
-    found_axioms, axiom_error = collect_verdict_axioms(theorem, axiom_files, combined)
+    found_axioms, axiom_error = collect_verdict_axioms(theorems, axiom_files, combined)
     status["axioms"] = str(len(found_axioms))
     unexpected = sorted(found_axioms - allowed_set)
     if unexpected:
