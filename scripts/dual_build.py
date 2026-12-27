@@ -14,6 +14,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+    tomllib = None  # type: ignore[assignment]
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -195,8 +200,29 @@ def existing_cargo_manifest(crate: Path) -> Path | None:
 
 def cargo_package_name(manifest: Path, fallback: str) -> str:
     cargo_toml = manifest.read_text(encoding="utf-8")
-    match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
-    return match.group(1) if match else fallback
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(cargo_toml)
+        except tomllib.TOMLDecodeError:
+            pass
+        else:
+            pkg = data.get("package")
+            if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and pkg["name"]:
+                return pkg["name"]
+            return fallback
+    in_package = False
+    for raw_line in cargo_toml.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            in_package = line == "[package]"
+            continue
+        if in_package:
+            match = re.match(r'''^name\s*=\s*(?:"([^"]+)"|'([^']+)')$''', line)
+            if match:
+                return match.group(1) or match.group(2)
+    return fallback
 
 
 def rustc_needs_strip(crate: Path) -> bool:
@@ -216,14 +242,11 @@ def run_program(binary: Path, args: list[str], stdout_path: Path, stderr_path: P
 
 
 def find_rattle_artifacts(binary: Path) -> tuple[Path | None, Path | None]:
-    stem = binary.with_suffix("")
     # rattle-run copies the verdict to NAME.bin
     work = binary.parent
     name = binary.name[: -len(".bin")] if binary.name.endswith(".bin") else binary.stem
     theorem = work / f"{name}.theorem"
     axioms = work / f"{name}.verdict.axioms"
-    if not theorem.is_file():
-        theorem = stem.with_suffix(".theorem")
     return (theorem if theorem.is_file() else None, axioms if axioms.is_file() else None)
 
 
@@ -531,7 +554,7 @@ def main() -> int:
     print(built.stdout)
     if built.stderr:
         print(built.stderr, file=sys.stderr)
-    combined = built.stdout + built.stderr
+    combined = f"{built.stdout}\n{built.stderr}"
     if "checks no proof" in combined or "--unproved" in cmd:
         status["rattle"] = "failed"
         notes.append("refusing an unproved rattle fallback")

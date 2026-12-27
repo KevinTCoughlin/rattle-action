@@ -548,6 +548,62 @@ out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
                 rc = dual_build.main()
             self.assertEqual(rc, 0)
 
+    def test_cargo_package_name_reads_package_section_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            manifest = Path(td) / "Cargo.toml"
+            manifest.write_text(
+                '[lib]\nname = "wrong_lib"\n\n'
+                '[package]\nname = "right-bin"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(dual_build.cargo_package_name(manifest, "fallback"), "right-bin")
+
+            single_quoted = Path(td) / "Cargo.single.toml"
+            single_quoted.write_text(
+                "[[example]]\nname = 'wrong_ex'\n\n"
+                "[package]\nname = 'right-single'\nversion = '0.1.0'\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                dual_build.cargo_package_name(single_quoted, "fallback"), "right-single"
+            )
+
+    def test_find_rattle_artifacts_does_not_match_truncated_dotted_crate_name(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            (cache / "my.theorem").write_text("--@ theorem wrong crate\n", encoding="utf-8")
+            binary = cache / "my.crate.bin"
+            binary.write_text("", encoding="utf-8")
+            theorem, axioms = dual_build.find_rattle_artifacts(binary)
+            self.assertIsNone(theorem)
+            self.assertIsNone(axioms)
+
+            expected = cache / "my.crate.theorem"
+            expected.write_text("--@ theorem right crate\n", encoding="utf-8")
+            theorem, _ = dual_build.find_rattle_artifacts(binary)
+            self.assertEqual(theorem, expected)
+
+    def test_conditional_verdict_parses_stderr_axiom_without_stdout_newline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            rattle_run = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+sys.stdout.write("verdict is conditional: its proofs may use these axioms")
+sys.stderr.write("axiom Secret.ax\\n")
+"""
+            rc, stdout, _, outputs = self._run_dual_build(tmp, crate, rattle_run)
+            self.assertEqual(rc, 1)
+            self.assertEqual(outputs.get("rattle-status"), "failed")
+            self.assertIn("Secret.ax", stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
