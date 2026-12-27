@@ -99,6 +99,58 @@ class ScanCrateTests(unittest.TestCase):
                 {"first.ax", "hidden.ax", "hash#name.ax"},
             )
 
+    def test_declared_axioms_handles_concatenation_select_and_delimiters_in_strings(self) -> None:
+        cases = [
+            (
+                'rattle_binary(name = "a", axioms = ["first.ax"] + ["bypass.ax"], deps = ["//d"])\n',
+                {"first.ax", "bypass.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = ["a]b.ax", "hidden.ax"])\n',
+                {"a]b.ax", "hidden.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = ("t1.ax",) + ("t2.ax",))\n',
+                {"t1.ax", "t2.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["base.ax"] + select({\n'
+                '        "//conditions:default": ["cond.ax", "p)q.ax"],\n'
+                '    }),\n'
+                ')\n',
+                {"base.ax", "cond.ax", "p)q.ax"},
+            ),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                crate = Path(tmp)
+                (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
+                self.assertEqual(declared_axioms(crate), expected)
+
+    def test_scan_dialect_rejects_repr_c_packed_and_allows_unpacked(self) -> None:
+        for src in (
+            "#[repr(C, packed)]\nstruct S(u8, u32);\n",
+            "#[repr(C, packed(1))]\nstruct S(u8, u32);\n",
+            "#[repr(align(2), packed)]\nstruct S(u8, u32);\n",
+        ):
+            with self.subTest(src=src), tempfile.TemporaryDirectory() as tmp:
+                crate = Path(tmp)
+                (crate / "src").mkdir()
+                (crate / "src" / "main.rt").write_text(src, encoding="utf-8")
+                errors = scan_dialect(crate)
+                self.assertTrue(any("repr(packed)" in err for err in errors), errors)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            (crate / "src").mkdir()
+            (crate / "src" / "main.rt").write_text(
+                "#[repr(C)]\nstruct S(u8, u32);\nfn my_repr(packed: bool) -> bool { packed }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(scan_dialect(crate), [])
+
 
 if __name__ == "__main__":
     unittest.main()
