@@ -71,6 +71,12 @@ fn add(a: usize, b: usize) -> usize {
         src = 'fn main() { println!("requires { not a clause }"); }\n'
         self.assertIn('requires { not a clause }', strip_source(src))
 
+    def test_keeps_whitespace_in_multiline_strings(self) -> None:
+        for literal in ('"a  \nb"', 'r#"a\n\n\n\nb"#'):
+            with self.subTest(literal=literal):
+                src = f'fn main() {{ print!({literal}); }}\n'
+                self.assertEqual(strip_source("#![dialect(Rust)]\n" + src), src)
+
     def test_keeps_raw_strings_and_strips_surrounding_contracts(self) -> None:
         src = r'''
 fn raw_backslash() -> &'static str {

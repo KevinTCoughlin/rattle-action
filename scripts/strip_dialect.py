@@ -103,7 +103,8 @@ def strip_source(text: str) -> str:
         out.append(ch)
         i += 1
 
-    return _tidy("".join(out))
+    # Whitespace inside multiline literals is part of the program.
+    return "".join(out).strip() + "\n"
 
 
 def _starts_keyword(text: str, i: int, word: str) -> bool:
@@ -304,21 +305,6 @@ def _skip_ghost(text: str, i: int) -> int:
                 return i
         i += 1
     return n
-
-
-def _tidy(text: str) -> str:
-    lines = [line.rstrip() for line in text.splitlines()]
-    cleaned: list[str] = []
-    blank = 0
-    for line in lines:
-        if line.strip() == "":
-            blank += 1
-            if blank <= 2:
-                cleaned.append("")
-            continue
-        blank = 0
-        cleaned.append(line)
-    return "\n".join(cleaned).strip() + "\n"
 
 
 def strip_tree(src: Path, dst: Path) -> None:
