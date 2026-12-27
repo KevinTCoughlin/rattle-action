@@ -13,6 +13,16 @@ class StripDialectTests(unittest.TestCase):
         src = "#[total /* [ */]\nfn keep() {}\n"
         self.assertEqual(strip_source(src), "fn keep() {}\n")
 
+    def test_strips_dialect_attribute_with_leading_comment(self) -> None:
+        cases = (
+            "#[/* comment */ total]\nfn keep() {}\n",
+            "#![/* outer */ dialect(Rust)]\nfn keep() {}\n",
+            "#[// line comment\ntotal]\nfn keep() {}\n",
+        )
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertEqual(strip_source(src), "fn keep() {}\n")
+
     def test_strips_contracts_and_dialect(self) -> None:
         src = """
 #![dialect(Rust)]

@@ -67,8 +67,16 @@ def strip_source(text: str) -> str:
                 j += 1
             if j < n and text[j] == "[":
                 j += 1
-            while j < n and text[j].isspace():
-                j += 1
+            while j < n:
+                if text[j].isspace():
+                    j += 1
+                elif text.startswith("/*", j):
+                    j = _skip_block_comment(text, j)
+                elif text.startswith("//", j):
+                    while j < n and text[j] != "\n":
+                        j += 1
+                else:
+                    break
             name_start = j
             while j < n and _is_ident_char(text[j]):
                 j += 1
