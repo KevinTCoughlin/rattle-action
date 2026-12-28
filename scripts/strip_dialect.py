@@ -110,6 +110,9 @@ def strip_source(text: str) -> str:
 def _starts_keyword(text: str, i: int, word: str) -> bool:
     if not text.startswith(word, i):
         return False
+    # Rust raw identifiers such as r#ghost are ordinary names.
+    if i >= 2 and text[i - 2:i] == "r#" and (i == 2 or not _is_ident_char(text[i - 3])):
+        return False
     before = text[i - 1] if i else ""
     after = text[i + len(word)] if i + len(word) < len(text) else ""
     if before and _is_ident_char(before):
