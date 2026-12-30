@@ -129,6 +129,39 @@ class ScanCrateTests(unittest.TestCase):
                 (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
                 self.assertEqual(declared_axioms(crate), expected)
 
+    def test_declared_axioms_handles_starlark_if_else_expressions(self) -> None:
+        cases = [
+            (
+                'rattle_binary(name = "a", axioms = [] if True else ["secret.ax"])\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = ["a.ax"] if cond else ["b.ax"], deps = ["//d"])\n',
+                {"a.ax", "b.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = [] if env == "prod" else ["secret.ax"])\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = [] if (x if c else y) else ["secret.ax"])\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = [] if c1 else ["a.ax"] if c2 else ["b.ax"])\n',
+                {"a.ax", "b.ax"},
+            ),
+            (
+                'rattle_binary(name = "a", axioms = [] if flag else ["a.ax"] + ["b.ax"])\n',
+                {"a.ax", "b.ax"},
+            ),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                crate = Path(tmp)
+                (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
+                self.assertEqual(declared_axioms(crate), expected)
+
     def test_scan_dialect_rejects_repr_c_packed_and_allows_unpacked(self) -> None:
         for src in (
             "#[repr(C, packed)]\nstruct S(u8, u32);\n",

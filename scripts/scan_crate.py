@@ -29,6 +29,8 @@ DIALECT_PATTERNS = (
 PROVED_FALSE = re.compile(r"\bproved\s*=\s*False\b")
 AXIOM_LINE = re.compile(r"^\s*axiom\s+([A-Za-z0-9_.'-]+)", re.MULTILINE)
 BUILD_AXIOMS_KEY = re.compile(r"axioms\s*=(?!=)\s*")
+STARLARK_IF = re.compile(r"if(?![A-Za-z0-9_])")
+STARLARK_ELSE = re.compile(r"else(?![A-Za-z0-9_])")
 
 
 def _iter_crate_files(crate: Path) -> list[Path]:
@@ -200,6 +202,31 @@ def _extract_starlark_axiom_strings(block: str) -> set[str]:
     return values
 
 
+def _skip_starlark_condition_to_else(text: str, start: int) -> int | None:
+    pairs = {"[": "]", "(": ")", "{": "}"}
+    stack: list[str] = []
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            _, i = _consume_starlark_string(text, i)
+            continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+        elif not stack:
+            if ch in ",)]}":
+                return None
+            if ch == "e" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                match = STARLARK_ELSE.match(text, i)
+                if match is not None:
+                    return match.end()
+        i += 1
+    return None
+
+
 def _extract_build_axioms(text: str) -> set[str]:
     names: set[str] = set()
     i = 0
@@ -242,6 +269,13 @@ def _extract_build_axioms(text: str) -> set[str]:
                     if j < n and text[j] == "+":
                         j += 1
                         continue
+                    if j < n and text[j] == "i":
+                        if_match = STARLARK_IF.match(text, j)
+                        if if_match is not None:
+                            else_end = _skip_starlark_condition_to_else(text, if_match.end())
+                            if else_end is not None:
+                                j = else_end
+                                continue
                     break
                 i = j
                 continue
