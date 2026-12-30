@@ -199,6 +199,38 @@ fn after() -> usize { 1 }
         self.assertIn("struct Inline { value: usize, }", stripped)
         self.assertIn("fn after() -> usize { 1 }", stripped)
 
+    def test_strips_trailing_ghost_param_and_tuple_field(self) -> None:
+        fn_src = "fn f(x: u8, ghost p: { x < 10 }) -> u8 { x }\n"
+        self.assertEqual(strip_source(fn_src), "fn f(x: u8, ) -> u8 { x }\n")
+
+        tuple_src = "struct S(u8, ghost p: { true });\nfn main() {}\n"
+        self.assertEqual(strip_source(tuple_src), "struct S(u8, );\nfn main() {}\n")
+
+        enum_src = "enum E { A(u8, ghost p: { true }), B }\n"
+        self.assertEqual(strip_source(enum_src), "enum E { A(u8, ), B }\n")
+
+    def test_strips_whitespace_and_comments_matching_rustc_needs_strip(self) -> None:
+        self.assertEqual(
+            strip_source("fn main() { prove ! { 1 < 2 }; }\n"),
+            "fn main() {  }\n",
+        )
+        self.assertEqual(
+            strip_source("fn main() { prove! /* note */ (1 < 2); }\n"),
+            "fn main() {  }\n",
+        )
+        self.assertEqual(
+            strip_source("#[ /* note */ total ]\nfn main() {}\n"),
+            "fn main() {}\n",
+        )
+        self.assertEqual(
+            strip_source("fn f() requires /* note */ { true } {}\n"),
+            "fn f()  {}\n",
+        )
+        self.assertEqual(
+            strip_source("fn main() { let prove = 1; let _ = prove; }\n"),
+            "fn main() { let prove = 1; let _ = prove; }\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

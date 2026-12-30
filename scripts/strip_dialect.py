@@ -68,8 +68,7 @@ def strip_source(text: str) -> str:
                 j += 1
             if j < n and text[j] == "[":
                 j += 1
-            while j < n and text[j].isspace():
-                j += 1
+            j = _skip_ws_and_comments(text, j)
             name_start = j
             while j < n and _is_ident_char(text[j]):
                 j += 1
@@ -80,9 +79,11 @@ def strip_source(text: str) -> str:
                     i += 1
                 continue
 
-        if _starts_keyword(text, i, "prove!"):
-            i = _skip_prove(text, i)
-            continue
+        if _starts_keyword(text, i, "prove"):
+            bang = _skip_ws_and_comments(text, i + len("prove"))
+            if bang < n and text[bang] == "!":
+                i = _skip_prove(text, bang + 1)
+                continue
 
         if _starts_keyword(text, i, "ghost"):
             i = _skip_ghost(text, i)
@@ -91,9 +92,7 @@ def strip_source(text: str) -> str:
         skipped_clause = False
         for clause in CLAUSES:
             if _starts_keyword(text, i, clause):
-                j = i + len(clause)
-                while j < n and text[j].isspace():
-                    j += 1
+                j = _skip_ws_and_comments(text, i + len(clause))
                 if j < n and text[j] == "{":
                     i = _skip_braces(text, j)
                     skipped_clause = True
@@ -228,11 +227,27 @@ def _skip_braces(text: str, i: int) -> int:
     return _skip_balanced(text, i, "{", "}")
 
 
-def _skip_prove(text: str, i: int) -> int:
-    i += len("prove!")
+def _skip_ws_and_comments(text: str, i: int) -> int:
     n = len(text)
-    while i < n and text[i].isspace():
-        i += 1
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i = _skip_block_comment(text, i)
+            continue
+        break
+    return i
+
+
+def _skip_prove(text: str, i: int) -> int:
+    n = len(text)
+    i = _skip_ws_and_comments(text, i)
     delims = {"{": "}", "(": ")", "[": "]"}
     if i < n and text[i] in delims:
         i = _skip_balanced(text, i, text[i], delims[text[i]])
@@ -279,6 +294,8 @@ def _skip_ghost(text: str, i: int) -> int:
         elif ch == "(":
             depth_paren += 1
         elif ch == ")":
+            if depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+                return i
             depth_paren = max(0, depth_paren - 1)
         elif ch == "[":
             depth_bracket += 1
