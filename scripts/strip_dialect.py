@@ -18,7 +18,8 @@ CLAUSES = ("requires", "ensures")
 
 
 def _is_ident_char(ch: str) -> bool:
-    return ch.isalnum() or ch == "_"
+    # A valid prefix lets isidentifier check XID_Continue, including combining marks.
+    return ("a" + ch).isidentifier()
 
 
 def strip_source(text: str) -> str:
