@@ -12,6 +12,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -195,8 +199,26 @@ def existing_cargo_manifest(crate: Path) -> Path | None:
 
 def cargo_package_name(manifest: Path, fallback: str) -> str:
     cargo_toml = manifest.read_text(encoding="utf-8")
-    match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
-    return match.group(1) if match else fallback
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(cargo_toml)
+        except tomllib.TOMLDecodeError:
+            return fallback
+        package = data.get("package")
+        if isinstance(package, dict) and isinstance(package.get("name"), str) and package["name"]:
+            return package["name"]
+        return fallback
+    section = ""
+    for line in cargo_toml.splitlines():
+        header = re.match(r"^\s*(\[\[[^\]]+\]\]|\[[^\]]+\])\s*(?:#.*)?$", line)
+        if header:
+            section = header.group(1).strip()
+            continue
+        if section == "[package]":
+            match = re.match(r'^\s*name\s*=\s*"([^"]+)"', line)
+            if match:
+                return match.group(1)
+    return fallback
 
 
 def rustc_needs_strip(crate: Path) -> bool:

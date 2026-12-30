@@ -578,6 +578,98 @@ out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
                 rc = dual_build.main()
             self.assertEqual(rc, 0)
 
+    def test_cargo_package_name_reads_package_section_not_earlier_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "app-crate"
+            (crate / "src").mkdir(parents=True)
+            manifest = crate / "Cargo.toml"
+            manifest.write_text(
+                '[[bin]]\n'
+                'name = "helper"\n'
+                'path = "src/bin/helper.rs"\n'
+                '\n'
+                '[package]\n'
+                'name = "real-app"\n'
+                'version = "0.1.0"\n'
+                'edition = "2021"\n',
+                encoding="utf-8",
+            )
+            (crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+
+            self.assertEqual(dual_build.cargo_package_name(manifest, "fallback"), "real-app")
+            with mock.patch.object(dual_build, "tomllib", None):
+                self.assertEqual(dual_build.cargo_package_name(manifest, "fallback"), "real-app")
+                no_pkg_name = crate / "NoPkgName.toml"
+                no_pkg_name.write_text(
+                    '[package]\n'
+                    'version = "0.1.0"\n'
+                    '\n'
+                    '[[bin]]\n'
+                    'name = "helper"\n'
+                    'path = "src/bin/helper.rs"\n',
+                    encoding="utf-8",
+                )
+                self.assertEqual(dual_build.cargo_package_name(no_pkg_name, "fallback"), "fallback")
+
+            fake_bin = tmp / "fake-bin"
+            _write_executable(
+                fake_bin / "cargo",
+                f"""#!{sys.executable}
+import json, stat, sys
+from pathlib import Path
+manifest = Path(sys.argv[sys.argv.index("--manifest-path") + 1]).resolve()
+for bin_name, out_text in (("helper", "wrong"), ("real-app", "ok")):
+    exe = manifest.parent / "target" / "debug" / bin_name
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text(f"#!/bin/sh\\nprintf '{{out_text}}\\\\n'\\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    print(json.dumps({{
+        "reason": "compiler-artifact",
+        "manifest_path": str(manifest),
+        "target": {{"kind": ["bin"], "name": bin_name}},
+        "executable": str(exe),
+    }}))
+""",
+            )
+            rattle_home = tmp / "rattle-home"
+            _write_executable(
+                rattle_home / "bin" / "rattle-run",
+                f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+""",
+            )
+            work_dir = tmp / "work"
+            gh_out = tmp / "gh_out.txt"
+            argv = [
+                "dual_build.py",
+                "--crate",
+                str(crate),
+                "--work-dir",
+                str(work_dir),
+                "--rattle-home",
+                str(rattle_home),
+            ]
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = dual_build.main()
+            self.assertEqual(rc, 0)
+            self.assertEqual((work_dir / "rustc.stdout").read_text(encoding="utf-8"), "ok\n")
+
 
 if __name__ == "__main__":
     unittest.main()
