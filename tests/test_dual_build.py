@@ -670,6 +670,50 @@ out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
             self.assertEqual(rc, 0)
             self.assertEqual((work_dir / "rustc.stdout").read_text(encoding="utf-8"), "ok\n")
 
+    def test_rustc_needs_strip_ignores_raw_and_combining_mark_idents(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            manifest = (
+                '[package]\nname = "plain-idents"\nversion = "0.1.0"\nedition = "2021"\n'
+            )
+            non_rattle_cases = (
+                "raw_ghost",
+                "combining_ghost",
+                "raw_requires",
+                "raw_ensures",
+                "raw_prove",
+                "combining_attr",
+            )
+            sources = {
+                "raw_ghost": "struct S { r#ghost: usize }\nfn main() {}\n",
+                "combining_ghost": "struct S { ghost\u0301: usize }\nfn main() {}\n",
+                "raw_requires": "struct r#requires { x: usize }\nfn main() {}\n",
+                "raw_ensures": "struct r#ensures { x: usize }\nfn main() {}\n",
+                "raw_prove": "fn main() { r#prove!(); }\n",
+                "combining_attr": "#[total\u0301]\nfn main() {}\n",
+            }
+            for label in non_rattle_cases:
+                with self.subTest(case=label):
+                    crate = tmp / label
+                    (crate / "src").mkdir(parents=True)
+                    (crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+                    (crate / "src" / "main.rs").write_text(sources[label], encoding="utf-8")
+                    self.assertFalse(dual_build.rustc_needs_strip(crate))
+
+            # A real dialect construct later in the same file must still trigger stripping.
+            mixed_cases = {
+                "raw_then_real_ghost": "struct S { r#ghost: usize, ghost inv: { x > 0 } }\n",
+                "combining_then_real_requires": "struct S { ghost\u0301: usize }\nfn f() requires { true } {}\n",
+                "combining_attr_then_real_attr": "#[total\u0301]\n#[total]\nfn f() {}\n",
+            }
+            for label, src in mixed_cases.items():
+                with self.subTest(case=label):
+                    crate = tmp / label
+                    (crate / "src").mkdir(parents=True)
+                    (crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+                    (crate / "src" / "main.rs").write_text(src, encoding="utf-8")
+                    self.assertTrue(dual_build.rustc_needs_strip(crate))
+
 
 if __name__ == "__main__":
     unittest.main()

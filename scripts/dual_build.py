@@ -29,14 +29,14 @@ from scan_crate import (  # noqa: E402
     scan_dialect,
     scan_unproved,
 )
-from strip_dialect import ATTRS, strip_source, strip_tree  # noqa: E402
+from strip_dialect import ATTRS, _is_ident_char, strip_source, strip_tree  # noqa: E402
 
 THEOREM_AXIOMS = re.compile(r"--@ axioms \[([^\]]*)\]")
 CONDITIONAL_VERDICT = "conditional: its proofs may use these axioms"
 RATTLE_ATTR_RE = re.compile(
-    r"#!?\[\s*(?:" + "|".join(re.escape(attr) for attr in ATTRS) + r")\b"
+    r"#!?\[\s*(?:" + "|".join(re.escape(attr) for attr in ATTRS) + r")"
 )
-RATTLE_SYNTAX_RE = re.compile(r"\b(?:requires|ensures)\s*\{|\bghost\b|\bprove\s*!")
+RATTLE_SYNTAX_RE = re.compile(r"(?:requires|ensures)\s*\{|(?P<kw>ghost)|prove\s*!")
 
 
 def die(message: str, code: int = 1) -> None:
@@ -221,12 +221,30 @@ def cargo_package_name(manifest: Path, fallback: str) -> str:
     return fallback
 
 
+def _has_rattle_syntax(code: str) -> bool:
+    for match in RATTLE_ATTR_RE.finditer(code):
+        end = match.end()
+        if end < len(code) and _is_ident_char(code[end]):
+            continue
+        return True
+    for match in RATTLE_SYNTAX_RE.finditer(code):
+        start = match.start()
+        if start >= 2 and code[start - 2 : start] == "r#" and (start == 2 or not _is_ident_char(code[start - 3])):
+            continue
+        if start > 0 and _is_ident_char(code[start - 1]):
+            continue
+        if match.group("kw") is not None and match.end() < len(code) and _is_ident_char(code[match.end()]):
+            continue
+        return True
+    return False
+
+
 def rustc_needs_strip(crate: Path) -> bool:
     if any(crate.rglob("*.rt")):
         return True
     for path in crate.rglob("*.rs"):
         code = _strip_comments_and_strings(path.read_text(encoding="utf-8"))
-        if RATTLE_ATTR_RE.search(code) or RATTLE_SYNTAX_RE.search(code):
+        if _has_rattle_syntax(code):
             return True
     return existing_cargo_manifest(crate) is None
 
