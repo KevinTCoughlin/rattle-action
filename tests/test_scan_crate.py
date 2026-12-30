@@ -129,6 +129,56 @@ class ScanCrateTests(unittest.TestCase):
                 (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
                 self.assertEqual(declared_axioms(crate), expected)
 
+    def test_declared_axioms_handles_starlark_if_else_expressions(self) -> None:
+        cases = [
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["allowed.ax"] if False else ["secret.ax"],\n'
+                ')\n',
+                {"allowed.ax", "secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = [] if cond else select({\n'
+                '        "//conditions:default": ["hidden.ax"],\n'
+                '    }),\n'
+                ')\n',
+                {"hidden.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["a.ax"] if c1 else ["b.ax"] if c2 else ["c.ax"],\n'
+                '    deps = ["//pkg:lib"],\n'
+                ')\n',
+                {"a.ax", "b.ax", "c.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["a.ax"] if ("else" == mode and (x if y else z)) else ["secret.ax"],\n'
+                ')\n',
+                {"a.ax", "secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["a.ax"],\n'
+                '    deps = ["//pkg:lib"],\n'
+                ')\n'
+                'if cond:\n'
+                '    x = ["not_an_axiom"] if flag else ["also_not_an_axiom"]\n',
+                {"a.ax"},
+            ),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                crate = Path(tmp)
+                (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
+                self.assertEqual(declared_axioms(crate), expected)
+
     def test_scan_dialect_rejects_repr_c_packed_and_allows_unpacked(self) -> None:
         for src in (
             "#[repr(C, packed)]\nstruct S(u8, u32);\n",
