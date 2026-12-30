@@ -200,6 +200,38 @@ def _extract_starlark_axiom_strings(block: str) -> set[str]:
     return values
 
 
+def _find_starlark_else(text: str, start: int) -> int | None:
+    pairs = {"[": "]", "(": ")", "{": "}"}
+    stack: list[str] = []
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            _, i = _consume_starlark_string(text, i)
+            continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+            i += 1
+            continue
+        if ch in ")]}":
+            if not stack:
+                return None
+            if ch == stack[-1]:
+                stack.pop()
+            i += 1
+            continue
+        if not stack and ch == ",":
+            return None
+        if not stack and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            if text.startswith("else", i) and (
+                i + 4 >= n or not (text[i + 4].isalnum() or text[i + 4] == "_")
+            ):
+                return i + 4
+        i += 1
+    return None
+
+
 def _extract_build_axioms(text: str) -> set[str]:
     names: set[str] = set()
     i = 0
@@ -242,6 +274,14 @@ def _extract_build_axioms(text: str) -> set[str]:
                     if j < n and text[j] == "+":
                         j += 1
                         continue
+                    if (
+                        text.startswith("if", j)
+                        and (j + 2 >= n or not (text[j + 2].isalnum() or text[j + 2] == "_"))
+                    ):
+                        else_end = _find_starlark_else(text, j + 2)
+                        if else_end is not None:
+                            j = else_end
+                            continue
                     break
                 i = j
                 continue
