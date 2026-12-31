@@ -25,6 +25,7 @@ from scan_crate import (  # noqa: E402
     AXIOM_LINE,
     _strip_comments_and_strings,
     declared_axioms,
+    iter_sources,
     parse_axiom_file,
     scan_dialect,
     scan_unproved,
@@ -36,7 +37,7 @@ CONDITIONAL_VERDICT = "conditional: its proofs may use these axioms"
 RATTLE_ATTR_RE = re.compile(
     r"#!?\[\s*(?:" + "|".join(re.escape(attr) for attr in ATTRS) + r")"
 )
-RATTLE_SYNTAX_RE = re.compile(r"(?:requires|ensures)\s*\{|(?P<kw>ghost)|prove\s*!")
+RATTLE_SYNTAX_RE = re.compile(r"(?:requires|ensures)\s*\{|(?P<kw>ghost)|prove\s*!(?!=)")
 
 
 def die(message: str, code: int = 1) -> None:
@@ -240,9 +241,9 @@ def _has_rattle_syntax(code: str) -> bool:
 
 
 def rustc_needs_strip(crate: Path) -> bool:
-    if any(crate.rglob("*.rt")):
-        return True
-    for path in crate.rglob("*.rs"):
+    for path in iter_sources(crate):
+        if path.suffix == ".rt":
+            return True
         code = _strip_comments_and_strings(path.read_text(encoding="utf-8"))
         if _has_rattle_syntax(code):
             return True

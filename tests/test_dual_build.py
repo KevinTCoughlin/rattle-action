@@ -714,6 +714,47 @@ out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
                     (crate / "src" / "main.rs").write_text(src, encoding="utf-8")
                     self.assertTrue(dual_build.rustc_needs_strip(crate))
 
+    def test_rustc_needs_strip_ignores_prove_not_equal_and_ignored_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            manifest = (
+                '[package]\nname = "plain-crate"\nversion = "0.1.0"\nedition = "2021"\n'
+            )
+
+            ne_crate = tmp / "ne-crate"
+            (ne_crate / "src").mkdir(parents=True)
+            (ne_crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            (ne_crate / "src" / "main.rs").write_text(
+                "fn main() { let prove = 1; if prove != 0 {} }\n", encoding="utf-8"
+            )
+            self.assertFalse(dual_build.rustc_needs_strip(ne_crate))
+
+            target_crate = tmp / "target-crate"
+            (target_crate / "src").mkdir(parents=True)
+            (target_crate / "target" / "debug").mkdir(parents=True)
+            (target_crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            (target_crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (target_crate / "target" / "debug" / "gen.rs").write_text(
+                "#[total]\nfn generated() {}\n", encoding="utf-8"
+            )
+            self.assertFalse(dual_build.rustc_needs_strip(target_crate))
+
+            git_crate = tmp / "git-crate"
+            (git_crate / "src").mkdir(parents=True)
+            (git_crate / ".git").mkdir(parents=True)
+            (git_crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            (git_crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (git_crate / ".git" / "scratch.rt").write_text("fn x() {}\n", encoding="utf-8")
+            self.assertFalse(dual_build.rustc_needs_strip(git_crate))
+
+            real_prove_crate = tmp / "real-prove-crate"
+            (real_prove_crate / "src").mkdir(parents=True)
+            (real_prove_crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            (real_prove_crate / "src" / "main.rs").write_text(
+                "fn main() { prove ! { true }; }\n", encoding="utf-8"
+            )
+            self.assertTrue(dual_build.rustc_needs_strip(real_prove_crate))
+
 
 if __name__ == "__main__":
     unittest.main()

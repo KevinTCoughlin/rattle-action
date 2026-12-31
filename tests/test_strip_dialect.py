@@ -174,6 +174,25 @@ fn f(a: usize, b: usize) -> usize {
         self.assertNotIn("<=", stripped)
         self.assertIn("a + b", stripped)
 
+    def test_strips_prove_with_whitespace_before_bang_and_preserves_ne_and_raw(self) -> None:
+        src = """
+fn f(a: usize, prove: usize) -> usize {
+    prove ! { a < 10 };
+    prove\n! (a < 20);
+    r#prove!();
+    if prove != 0 {
+        prove
+    } else {
+        a
+    }
+}
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("a < 10", stripped)
+        self.assertNotIn("a < 20", stripped)
+        self.assertIn("r#prove!();", stripped)
+        self.assertIn("if prove != 0", stripped)
+
     def test_strips_ghost_with_function_pointer_in_generic(self) -> None:
         src = "struct S { ghost cb: Result<fn() -> u8, E>, keep: usize }"
         self.assertEqual(strip_source(src).split(), "struct S { keep: usize }".split())

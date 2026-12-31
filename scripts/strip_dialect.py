@@ -80,8 +80,9 @@ def strip_source(text: str) -> str:
                     i += 1
                 continue
 
-        if _starts_keyword(text, i, "prove!"):
-            i = _skip_prove(text, i)
+        prove_bang_end = _prove_bang_end(text, i)
+        if prove_bang_end is not None:
+            i = _skip_prove(text, prove_bang_end)
             continue
 
         if _starts_keyword(text, i, "ghost"):
@@ -228,8 +229,19 @@ def _skip_braces(text: str, i: int) -> int:
     return _skip_balanced(text, i, "{", "}")
 
 
+def _prove_bang_end(text: str, i: int) -> int | None:
+    if not _starts_keyword(text, i, "prove"):
+        return None
+    j = i + len("prove")
+    n = len(text)
+    while j < n and text[j].isspace():
+        j += 1
+    if j < n and text[j] == "!" and (j + 1 >= n or text[j + 1] != "="):
+        return j + 1
+    return None
+
+
 def _skip_prove(text: str, i: int) -> int:
-    i += len("prove!")
     n = len(text)
     while i < n and text[i].isspace():
         i += 1
