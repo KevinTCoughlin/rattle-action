@@ -179,6 +179,64 @@ class ScanCrateTests(unittest.TestCase):
                 (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
                 self.assertEqual(declared_axioms(crate), expected)
 
+    def test_declared_axioms_handles_postfix_subscript_methods_and_repetition(self) -> None:
+        cases = [
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = CONFIG["default"] + ["secret.ax"],\n'
+                ')\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = CONFIG["default"] if cond else ["secret.ax"],\n'
+                ')\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["allowed.ax"] * 2 + ["secret.ax"],\n'
+                ')\n',
+                {"allowed.ax", "secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = ["allowed.ax"].copy() + ["secret.ax"],\n'
+                ')\n',
+                {"allowed.ax", "secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = get_axioms(flag)[0] + ["secret.ax"],\n'
+                ')\n',
+                {"secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = CONFIG["group"].get("extra", ["secret.ax"]),\n'
+                ')\n',
+                {"extra", "secret.ax"},
+            ),
+            (
+                'rattle_binary(\n'
+                '    name = "a",\n'
+                '    axioms = {"k": ["hidden.ax"]}["k"] + ["secret.ax"],\n'
+                ')\n',
+                {"hidden.ax", "secret.ax"},
+            ),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                crate = Path(tmp)
+                (crate / "BUILD.bazel").write_text(body, encoding="utf-8")
+                self.assertEqual(declared_axioms(crate), expected)
+
     def test_scan_dialect_rejects_repr_c_packed_and_allows_unpacked(self) -> None:
         for src in (
             "#[repr(C, packed)]\nstruct S(u8, u32);\n",

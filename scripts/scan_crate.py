@@ -258,20 +258,36 @@ def _extract_build_axioms(text: str) -> set[str]:
                         value, j = _consume_starlark_string(text, j)
                         if value:
                             names.add(value)
+                    elif text[j].isdigit():
+                        while j < n and text[j].isalnum():
+                            j += 1
                     elif text[j].isalpha() or text[j] == "_":
                         while j < n and (text[j].isalnum() or text[j] in "_."):
                             j += 1
+                    else:
+                        break
+                    # Consume postfix subscript, call, and attribute chains.
+                    while j < n:
                         while j < n and text[j].isspace():
                             j += 1
-                        if j < n and text[j] == "(":
+                        if j < n and text[j] == "[":
+                            j = _skip_starlark_balanced(text, j)
+                        elif j < n and text[j] == "(":
                             end = _skip_starlark_balanced(text, j)
                             names.update(_extract_starlark_axiom_strings(text[j:end]))
                             j = end
-                    else:
-                        break
-                    while j < n and text[j].isspace():
-                        j += 1
-                    if j < n and text[j] == "+":
+                        elif j < n and text[j] == ".":
+                            j += 1
+                            while j < n and text[j].isspace():
+                                j += 1
+                            if j < n and (text[j].isalpha() or text[j] == "_"):
+                                while j < n and (text[j].isalnum() or text[j] == "_"):
+                                    j += 1
+                            else:
+                                break
+                        else:
+                            break
+                    if j < n and text[j] in "+*":
                         j += 1
                         continue
                     if (
